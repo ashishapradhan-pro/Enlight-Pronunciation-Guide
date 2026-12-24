@@ -115,6 +115,79 @@
         "words",
         "createdAt"
       ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Non-PII public ranking entry showing a candidate's practice points, level, and clarity stats.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Authentication UID matching the document path."
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9][a-z0-9._-]{2,31}$",
+          "description": "Lowercase candidate User ID displayed on the board."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name shown on the leaderboard."
+        },
+        "points": {
+          "type": "integer",
+          "description": "Total accumulated pronunciation practice points (0 to 1000000)."
+        },
+        "attemptsCount": {
+          "type": "integer",
+          "description": "Total sentences practiced (0 to 10000)."
+        },
+        "totalAccuracySum": {
+          "type": "integer",
+          "description": "Cumulative accuracy sum used to compute exact integer average accuracy."
+        },
+        "avgAccuracy": {
+          "type": "integer",
+          "description": "Average clarity percentage across attempts (0 to 100)."
+        },
+        "clearCount": {
+          "type": "integer",
+          "description": "Count of clear attempts with zero flagged words."
+        },
+        "bestAccuracy": {
+          "type": "integer",
+          "description": "Highest clarity percentage achieved (0 to 100)."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["Newcomer", "Builder", "Operator", "Engineer", "Architect", "Founder"],
+          "description": "Candidate tier derived from total practice points."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest leaderboard update."
+        }
+      },
+      "required": [
+        "userId",
+        "candidateId",
+        "displayName",
+        "points",
+        "attemptsCount",
+        "totalAccuracySum",
+        "avgAccuracy",
+        "clearCount",
+        "bestAccuracy",
+        "level",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -125,6 +198,10 @@
     "/users/{userId}/history/{attemptId}": {
       "schema": { "$ref": "#/entities/PracticeAttempt" },
       "description": "Separate per-candidate pronunciation practice history subcollection."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII candidate rankings readable by signed-in candidates and writable only by the owner."
     }
   }
 }

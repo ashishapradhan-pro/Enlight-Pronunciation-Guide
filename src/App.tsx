@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { Loader2, Plus } from 'lucide-react';
 import type {
   AppView,
+  LeaderboardEntry,
   PracticeHistoryEntry,
   PracticeSentence,
   PronunciationAnalysis,
@@ -18,10 +19,17 @@ import {
   saveCandidateAttempt,
   type CandidateProfileData,
 } from './lib/historyStore';
+import {
+  ensureLeaderboardEntry,
+  loadLeaderboard,
+  recordLeaderboardAttempt,
+  resetLeaderboardEntry,
+} from './lib/leaderboardStore';
 import AuthScreen from './components/AuthScreen';
 import PracticeStage from './components/PracticeStage';
 import LibraryView from './components/LibraryView';
 import SoundGuideView from './components/SoundGuideView';
+import LeaderboardView from './components/LeaderboardView';
 import HistoryView from './components/HistoryView';
 
 export default function App() {
@@ -38,6 +46,10 @@ export default function App() {
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyClearing, setHistoryClearing] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
 
   const [activeAudioKey, setActiveAudioKey] = useState<string | null>(null);
   const [loadingAudioKey, setLoadingAudioKey] = useState<string | null>(null);
@@ -62,6 +74,9 @@ export default function App() {
         setHistory([]);
         setHistoryError(null);
         setHistoryLoading(false);
+        setLeaderboard([]);
+        setLeaderboardError(null);
+        setLeaderboardLoading(false);
         setActiveView('practice');
         setCustomSentence(null);
         setCustomEditorOpen(false);
@@ -88,17 +103,23 @@ export default function App() {
         ]);
         if (cancelled) return;
 
-        if (profile) {
-          setCandidateProfile(profile);
-        } else {
-          const fallbackId = emailToCandidateId(auth.currentUser?.email);
-          setCandidateProfile({
-            userId: uid,
-            candidateId: fallbackId,
-            displayName: auth.currentUser?.displayName || fallbackId,
-          });
-        }
+        const resolvedProfile: CandidateProfileData = profile ?? {
+          userId: uid,
+          candidateId: emailToCandidateId(auth.currentUser?.email),
+          displayName: auth.currentUser?.displayName || emailToCandidateId(auth.currentUser?.email),
+        };
+        setCandidateProfile(resolvedProfile);
         setHistory(entries);
+
+        // Ensure candidate has an up-to-date leaderboard entry (backfills existing accounts)
+        void ensureLeaderboardEntry(
+          uid,
+          resolvedProfile.candidateId,
+          resolvedProfile.displayName,
+          entries
+        ).catch((err) => {
+          console.error('Could not sync leaderboard entry:', err);
+        });
       } catch (err) {
         if (cancelled) return;
         console.error('Failed to load candidate data:', err);
@@ -117,6 +138,27 @@ export default function App() {
       cancelled = true;
     };
   }, [authReady, uid]);
+
+  const refreshLeaderboard = useCallback(async () => {
+    if (!uid) return;
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    try {
+      const entries = await loadLeaderboard();
+      setLeaderboard(entries);
+    } catch (err) {
+      console.error('Failed to load leaderboard:', err);
+      setLeaderboardError('Could not load the leaderboard right now. Please try refreshing.');
+    } finally {
+      setLeaderboardLoading(false);
+    }
+  }, [uid]);
+
+  useEffect(() => {
+    if (activeView === 'ranks' && uid) {
+      void refreshLeaderboard();
+    }
+  }, [activeView, uid, refreshLeaderboard]);
 
   useEffect(() => {
     return () => {
@@ -250,6 +292,22 @@ export default function App() {
     try {
       const savedEntry = await saveCandidateAttempt(uid, sentence, analysis);
       setHistory((prev) => [savedEntry, ...prev].slice(0, 50));
+
+      const flaggedCount = savedEntry.analysis.words.filter((w) => w.status !== 'correct').length;
+      const resolvedId = candidateProfile?.candidateId || emailToCandidateId(firebaseUser?.email);
+      const resolvedName = candidateProfile?.displayName || resolvedId;
+
+      try {
+        await recordLeaderboardAttempt(
+          uid,
+          resolvedId,
+          resolvedName,
+          savedEntry.analysis.accuracyPercent,
+          flaggedCount
+        );
+      } catch (lbErr) {
+        console.error('Could not update leaderboard points:', lbErr);
+      }
     } catch (err) {
       console.error('Could not save attempt:', err);
       setHistoryError(
@@ -265,6 +323,9 @@ export default function App() {
     try {
       await clearCandidateHistory(uid);
       setHistory([]);
+      await resetLeaderboardEntry(uid).catch((lbErr) => {
+        console.error('Could not reset leaderboard entry:', lbErr);
+      });
     } catch (err) {
       console.error('Could not clear history:', err);
       setHistoryError('Could not clear your practice history right now. Please try again.');
@@ -317,6 +378,7 @@ export default function App() {
     { id: 'practice', label: 'Practice' },
     { id: 'library', label: 'Library' },
     { id: 'guide', label: 'Sound Guide' },
+    { id: 'ranks', label: 'Ranks' },
     { id: 'history', label: 'History' },
   ];
 
@@ -451,6 +513,19 @@ export default function App() {
             onPlayReference={handlePlayReference}
             activeAudioKey={activeAudioKey}
             loadingAudioKey={loadingAudioKey}
+          />
+        )}
+
+        {activeView === 'ranks' && (
+          <LeaderboardView
+            entries={leaderboard}
+            currentUserId={uid || ''}
+            loading={leaderboardLoading}
+            errorMessage={leaderboardError}
+            onRefresh={() => {
+              void refreshLeaderboard();
+            }}
+            onGoToPractice={() => setActiveView('practice')}
           />
         )}
 

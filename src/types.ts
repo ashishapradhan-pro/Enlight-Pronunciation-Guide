@@ -59,4 +59,26 @@ export interface SoundGuideItem {
   category: SentenceCategory;
 }
 
-export type AppView = 'practice' | 'library' | 'guide' | 'history';
+export type CandidateLevel =
+  | 'Newcomer'
+  | 'Builder'
+  | 'Operator'
+  | 'Engineer'
+  | 'Architect'
+  | 'Founder';
+
+export interface LeaderboardEntry {
+  userId: string;
+  candidateId: string;
+  displayName: string;
+  points: number;
+  attemptsCount: number;
+  totalAccuracySum: number;
+  avgAccuracy: number;
+  clearCount: number;
+  bestAccuracy: number;
+  level: CandidateLevel;
+  updatedAt: string;
+}
+
+export type AppView = 'practice' | 'library' | 'guide' | 'ranks' | 'history';
