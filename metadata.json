@@ -1,0 +1,6 @@
+{
+  "name": "Enlight Pronunciation Guide",
+  "description": "A pronunciation coach for students. Speak a sentence aloud and get instant word-by-word feedback with a simple tip for every tricky word.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

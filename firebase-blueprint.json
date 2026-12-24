@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "CandidateProfile": {
+      "title": "CandidateProfile",
+      "description": "Private profile document for a signed-up pronunciation practice candidate.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Authentication UID matching the document path."
+        },
+        "candidateId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9][a-z0-9._-]{2,31}$",
+          "description": "Lowercase candidate User ID chosen at sign-up."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name shown inside the studio header."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the account profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest profile update."
+        }
+      },
+      "required": ["userId", "candidateId", "displayName", "createdAt", "updatedAt"]
+    },
+    "PracticeAttempt": {
+      "title": "PracticeAttempt",
+      "description": "Immutable pronunciation practice attempt belonging to one candidate.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Authentication UID of the candidate who owns this attempt."
+        },
+        "sentenceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier for the practiced sentence."
+        },
+        "targetSentence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 350,
+          "description": "Target sentence the candidate read aloud."
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Focus category label for the sentence."
+        },
+        "heardSentence": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400,
+          "description": "Transcription of what was heard in the recording."
+        },
+        "overallStatus": {
+          "type": "string",
+          "enum": ["clear", "almost", "needs_practice"],
+          "description": "Overall pronunciation clarity rating."
+        },
+        "encouragement": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 300,
+          "description": "Short supportive coaching summary."
+        },
+        "accuracyPercent": {
+          "type": "integer",
+          "description": "Accuracy percentage between 0 and 100."
+        },
+        "flaggedCount": {
+          "type": "integer",
+          "description": "Count of words needing work or missed (0 to 60)."
+        },
+        "words": {
+          "type": "array",
+          "description": "Word-by-word pronunciation feedback entries (maximum 60 items)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when this attempt was recorded."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sentenceId",
+        "targetSentence",
+        "category",
+        "heardSentence",
+        "overallStatus",
+        "encouragement",
+        "accuracyPercent",
+        "flaggedCount",
+        "words",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/CandidateProfile" },
+      "description": "Private candidate account profiles keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/history/{attemptId}": {
+      "schema": { "$ref": "#/entities/PracticeAttempt" },
+      "description": "Separate per-candidate pronunciation practice history subcollection."
+    }
+  }
+}

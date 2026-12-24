@@ -1,0 +1,171 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (synchronized with firebase-blueprint.json) ---
+    function isValidCandidateProfile(data, pathUserId) {
+      return data.keys().hasAll(['userId', 'candidateId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'candidateId', 'displayName', 'createdAt', 'updatedAt'])
+        && data.userId is string
+        && data.userId == request.auth.uid
+        && data.userId == pathUserId
+        && data.candidateId is string
+        && data.candidateId.size() >= 3
+        && data.candidateId.size() <= 32
+        && data.candidateId.matches('^[a-z0-9][a-z0-9._-]{2,31}$')
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWordEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['word', 'status', 'heardAs', 'simpleTip', 'phoneticCue', 'focusArea'])
+        && entry.keys().hasOnly(['word', 'status', 'heardAs', 'simpleTip', 'phoneticCue', 'focusArea'])
+        && entry.word is string && entry.word.size() >= 1 && entry.word.size() <= 80
+        && entry.status in ['correct', 'needs_work', 'missed']
+        && entry.heardAs is string && entry.heardAs.size() <= 100
+        && entry.simpleTip is string && entry.simpleTip.size() <= 240
+        && entry.phoneticCue is string && entry.phoneticCue.size() <= 120
+        && entry.focusArea is string && entry.focusArea.size() <= 60;
+    }
+
+    function isValidPracticeAttempt(data, pathUserId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'sentenceId',
+          'targetSentence',
+          'category',
+          'heardSentence',
+          'overallStatus',
+          'encouragement',
+          'accuracyPercent',
+          'flaggedCount',
+          'words',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'sentenceId',
+          'targetSentence',
+          'category',
+          'heardSentence',
+          'overallStatus',
+          'encouragement',
+          'accuracyPercent',
+          'flaggedCount',
+          'words',
+          'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId == request.auth.uid
+        && data.ownerId == pathUserId
+        && data.sentenceId is string
+        && data.sentenceId.size() >= 1
+        && data.sentenceId.size() <= 80
+        && data.sentenceId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.targetSentence is string
+        && data.targetSentence.size() >= 1
+        && data.targetSentence.size() <= 350
+        && data.category is string
+        && data.category.size() >= 1
+        && data.category.size() <= 60
+        && data.heardSentence is string
+        && data.heardSentence.size() <= 400
+        && data.overallStatus in ['clear', 'almost', 'needs_practice']
+        && data.encouragement is string
+        && data.encouragement.size() <= 300
+        && data.accuracyPercent is int
+        && data.accuracyPercent >= 0
+        && data.accuracyPercent <= 100
+        && data.flaggedCount is int
+        && data.flaggedCount >= 0
+        && data.flaggedCount <= 60
+        && data.words is list
+        && data.words.size() <= 60
+        && (data.words.size() == 0 || isValidWordEntry(data.words[0]))
+        && data.createdAt is timestamp;
+    }
+
+    // --- Candidate Profile (strictly private to owner) ---
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidCandidateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidCandidateProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+        && incoming().userId == existing().userId
+        && incoming().candidateId == existing().candidateId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+
+      // --- Candidate Practice History (strictly isolated per candidate) ---
+      match /history/{attemptId} {
+        allow get: if isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && isValidPracticeAttempt(incoming(), userId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isValidId(userId)
+          && isValidId(attemptId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
