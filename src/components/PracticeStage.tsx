@@ -206,7 +206,11 @@ export default function PracticeStage({
       };
 
       if (!response.ok || !Array.isArray(data.words)) {
-        throw new Error(data.error || 'Could not evaluate your pronunciation. Please try again.');
+        const fallback =
+          response.status === 404
+            ? 'The pronunciation analysis endpoint (/api/analyze) was not found on this deployment. Please redeploy with the API functions and GEMINI_API_KEY configured.'
+            : `Could not evaluate your pronunciation (status ${response.status}). Please try again.`;
+        throw new Error(data.error || fallback);
       }
 
       setAnalysis(data);
