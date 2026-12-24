@@ -391,9 +391,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveView('practice')}
-            className="font-display text-base sm:text-xl font-semibold tracking-[-0.02em] text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2.5 font-display text-base sm:text-xl font-semibold tracking-[-0.02em] text-[#0F172A] whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Enlight Pronunciation Guide
+            <img
+              src="/assets/aistudio/ENLIGHT_logo_500_X_500_c36d7e1c.png"
+              alt="Enlight logo"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-contain shrink-0"
+            />
+            <span>Enlight Pronunciation Guide</span>
           </button>
 
           {/* Zone 2: Concise single-line navigation links */}

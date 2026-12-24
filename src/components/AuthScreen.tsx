@@ -87,8 +87,13 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
     <div className="min-h-screen bg-[#F6F8FA] text-[#0F172A] flex flex-col">
       <header className="bg-white/95 border-b border-[#E2E8F0]">
         <div className="max-w-[1160px] mx-auto px-5 sm:px-8 h-16 flex items-center justify-between gap-8">
-          <span className="font-display text-lg sm:text-xl font-semibold tracking-[-0.02em] text-[#0F172A] whitespace-nowrap">
-            Enlight Pronunciation Guide
+          <span className="inline-flex items-center gap-2.5 font-display text-base sm:text-xl font-semibold tracking-[-0.02em] text-[#0F172A] whitespace-nowrap shrink-0">
+            <img
+              src="/assets/aistudio/ENLIGHT_logo_500_X_500_c36d7e1c.png"
+              alt="Enlight logo"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-full object-contain shrink-0"
+            />
+            <span>Enlight Pronunciation Guide</span>
           </span>
           <span className="text-xs font-medium text-[#64748B] whitespace-nowrap">
             Candidate Portal
