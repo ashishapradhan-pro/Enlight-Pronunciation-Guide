@@ -19,8 +19,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -32,7 +32,7 @@ export default defineConfig(() => {
       {
         name: 'pdfjs-static-assets',
         configureServer(server) {
-          const baseDir = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          const baseDir = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
           const allowedSubdirs = new Set(['cmaps', 'standard_fonts', 'wasm']);
           const mimeByExt: Record<string, string> = {
             '.bcmap': 'application/octet-stream',
@@ -83,8 +83,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const baseDir = path.resolve(__dirname, 'node_modules/pdfjs-dist');
-          const outRoot = path.resolve(__dirname, 'dist/pdfjs');
+          const baseDir = path.resolve(import.meta.dirname, 'node_modules/pdfjs-dist');
+          const outRoot = path.resolve(import.meta.dirname, 'dist/pdfjs');
           for (const subdir of ['cmaps', 'standard_fonts', 'wasm']) {
             const src = path.join(baseDir, subdir);
             const dest = path.join(outRoot, subdir);
@@ -103,8 +103,11 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
+    },
+    build: {
+      chunkSizeWarningLimit: 1800,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
