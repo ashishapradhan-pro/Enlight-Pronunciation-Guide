@@ -4,6 +4,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Check,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Image as ImageIcon,
   Loader2,
   Mic,
   Play,
@@ -13,18 +17,29 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { PracticeSentence, PronunciationAnalysis, WordFeedback } from '../types';
+import type {
+  CustomPdfDeck,
+  PracticeSentence,
+  PronunciationAnalysis,
+  WordFeedback,
+} from '../types';
 import { countWords } from '../data/sentences';
 import { startWavRecording, type RecordedAudio, type RecorderSession } from '../utils/audio';
 import WaveformCanvas from './WaveformCanvas';
+import CustomInputPanel, { type CustomInputMode } from './CustomInputPanel';
 
 interface PracticeStageProps {
   sentence: PracticeSentence;
   sentenceIndex: number;
   totalSentences: number;
   customEditorOpen: boolean;
+  customEditorMode: CustomInputMode;
   onCloseCustomEditor: () => void;
   onSubmitCustomSentence: (text: string) => void;
+  pdfDeck: CustomPdfDeck | null;
+  onLoadPdfDeck: (deck: CustomPdfDeck, startIndex?: number) => void;
+  onSelectPdfIndex: (index: number) => void;
+  onExitPdfDeck: () => void;
   onPrevSentence: () => void;
   onNextSentence: () => void;
   onAnalysisComplete: (sentence: PracticeSentence, analysis: PronunciationAnalysis) => void;
@@ -56,8 +71,13 @@ export default function PracticeStage({
   sentenceIndex,
   totalSentences,
   customEditorOpen,
+  customEditorMode,
   onCloseCustomEditor,
   onSubmitCustomSentence,
+  pdfDeck,
+  onLoadPdfDeck,
+  onSelectPdfIndex,
+  onExitPdfDeck,
   onPrevSentence,
   onNextSentence,
   onAnalysisComplete,
@@ -74,12 +94,12 @@ export default function PracticeStage({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [selectedWordIndex, setSelectedWordIndex] = useState<number | null>(null);
   const [isPlayingOwnVoice, setIsPlayingOwnVoice] = useState(false);
-  const [customDraft, setCustomDraft] = useState('');
+  const [showPdfList, setShowPdfList] = useState(false);
+  const [showImagePreview, setShowImagePreview] = useState(false);
 
   const recorderRef = useRef<RecorderSession | null>(null);
   const timerRef = useRef<number | null>(null);
   const ownAudioRef = useRef<HTMLAudioElement | null>(null);
-  const customInputRef = useRef<HTMLTextAreaElement | null>(null);
   const tipRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const prevBlobUrlRef = useRef<string | null>(null);
 
@@ -121,11 +141,11 @@ export default function PracticeStage({
   }, []);
 
   useEffect(() => {
-    if (customEditorOpen) {
-      setCustomDraft('');
-      window.setTimeout(() => customInputRef.current?.focus(), 40);
+    if (!pdfDeck) {
+      setShowPdfList(false);
+      setShowImagePreview(false);
     }
-  }, [customEditorOpen]);
+  }, [pdfDeck]);
 
   const stopOwnPlayback = () => {
     if (ownAudioRef.current) {
@@ -249,15 +269,6 @@ export default function PracticeStage({
     }
   };
 
-  const handleCustomSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = customDraft.trim().replace(/\s+/g, ' ');
-    if (cleaned.length < 3) return;
-    onSubmitCustomSentence(cleaned);
-    setCustomDraft('');
-    onCloseCustomEditor();
-  };
-
   const wordsToPractice =
     analysis?.words
       .map((w, index) => ({ ...w, index }))
@@ -295,64 +306,129 @@ export default function PracticeStage({
 
   return (
     <div className="space-y-6">
-      {/* Inline Custom Sentence Drawer */}
+      {/* Inline Custom Sentence / PDF Upload Drawer */}
       {customEditorOpen && (
-        <form
-          onSubmit={handleCustomSubmit}
-          className="bg-white border border-[#CBD5E1] rounded-xl p-5 sm:p-6"
-        >
-          <div className="flex items-start justify-between gap-4 mb-3">
-            <div>
-              <h2 className="text-base font-semibold text-[#0F172A]">
-                Practice your own sentence
-              </h2>
-              <p className="text-sm text-[#475569] mt-0.5">
-                Paste a line from homework, a presentation, or any phrase you want to say clearly.
-              </p>
+        <CustomInputPanel
+          initialMode={customEditorMode}
+          onClose={onCloseCustomEditor}
+          onSubmitCustomSentence={onSubmitCustomSentence}
+          onLoadPdfDeck={(deck, startIndex) => {
+            setShowPdfList(false);
+            onLoadPdfDeck(deck, startIndex);
+          }}
+        />
+      )}
+
+      {/* Active Custom PDF / Image Deck Navigation Strip */}
+      {pdfDeck && !customEditorOpen && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+          <div className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {pdfDeck.sourceType === 'image' ? (
+                <ImageIcon className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+              ) : (
+                <FileText className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+              )}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-sm min-w-0">
+                <span className="font-semibold text-[#0F172A] truncate max-w-[260px]">
+                  {pdfDeck.fileName}
+                </span>
+                {pdfDeck.sourceType !== 'image' && (
+                  <>
+                    <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                    <span className="text-[#64748B] tabular-nums whitespace-nowrap">
+                      {pdfDeck.pageCount} {pdfDeck.pageCount === 1 ? 'page' : 'pages'}
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                <span className="text-[#64748B] tabular-nums whitespace-nowrap">
+                  {pdfDeck.sentences.length}{' '}
+                  {pdfDeck.sentences.length === 1 ? 'sentence' : 'sentences'}
+                </span>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={onCloseCustomEditor}
-              className="p-2 text-[#64748B] hover:text-[#0F172A] rounded-lg hover:bg-[#F1F5F9] transition-colors shrink-0"
-              aria-label="Close custom sentence editor"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-end">
-            <div className="flex-1">
-              <label htmlFor="custom-sentence-input" className="sr-only">
-                Custom sentence
-              </label>
-              <textarea
-                ref={customInputRef}
-                id="custom-sentence-input"
-                value={customDraft}
-                onChange={(e) => setCustomDraft(e.target.value)}
-                rows={2}
-                maxLength={280}
-                placeholder="Example: Although the rhythm felt unfamiliar, I practiced it carefully."
-                className="w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3.5 py-2.5 text-[15px] text-[#0F172A] placeholder:text-[#94A3B8] focus:bg-white focus:border-[#1D4ED8] focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/15 resize-none"
-              />
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {pdfDeck.sourceType === 'image' && pdfDeck.previewUrl && (
+                <button
+                  type="button"
+                  onClick={() => setShowImagePreview((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{showImagePreview ? 'Hide image' : 'View image'}</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onCloseCustomEditor}
-                className="px-4 py-2.5 text-sm font-medium text-[#475569] hover:text-[#0F172A] rounded-lg hover:bg-[#F1F5F9] transition-colors whitespace-nowrap shrink-0"
+                onClick={() => setShowPdfList((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E2E8F0] hover:bg-[#F8FAFC] text-xs font-medium text-[#334155] transition-colors whitespace-nowrap cursor-pointer"
               >
-                Cancel
+                <span>{showPdfList ? 'Hide sentences' : 'Browse sentences'}</span>
+                {showPdfList ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
               </button>
               <button
-                type="submit"
-                disabled={customDraft.trim().length < 3}
-                className="px-5 py-2.5 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#CBD5E1] disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+                type="button"
+                onClick={onExitPdfDeck}
+                className="px-3 py-1.5 rounded-lg text-xs font-medium text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors whitespace-nowrap cursor-pointer"
               >
-                Load Sentence
+                {pdfDeck.sourceType === 'image' ? 'Exit Image' : 'Exit PDF'}
               </button>
             </div>
           </div>
-        </form>
+
+          {showImagePreview && pdfDeck.previewUrl && (
+            <div className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-4 flex justify-center">
+              <img
+                src={pdfDeck.previewUrl}
+                alt={pdfDeck.fileName}
+                className="max-h-72 rounded-lg border border-[#E2E8F0] bg-white object-contain"
+              />
+            </div>
+          )}
+
+          {showPdfList && (
+            <div className="max-h-60 overflow-y-auto border-t border-[#E2E8F0] divide-y divide-[#F1F5F9]">
+              {pdfDeck.sentences.map((item, idx) => {
+                const isActive = idx === sentenceIndex;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectPdfIndex(idx);
+                      setShowPdfList(false);
+                    }}
+                    className={`w-full text-left px-4 sm:px-5 py-2.5 flex items-start gap-3 transition-colors cursor-pointer ${
+                      isActive ? 'bg-[#EFF6FF]/70' : 'hover:bg-[#F8FAFC]'
+                    }`}
+                  >
+                    <span className="font-mono text-xs text-[#64748B] pt-0.5 tabular-nums w-8 shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <span
+                      className={`text-sm leading-relaxed flex-1 min-w-0 ${
+                        isActive ? 'font-medium text-[#0F172A]' : 'text-[#334155]'
+                      }`}
+                    >
+                      {item.text}
+                    </span>
+                    {item.sourcePage && (
+                      <span className="text-[11px] font-medium text-[#64748B] whitespace-nowrap shrink-0 pt-0.5 tabular-nums">
+                        p. {item.sourcePage}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Main Two-Zone Studio Grid */}
@@ -361,20 +437,34 @@ export default function PracticeStage({
         <section className="bg-white border border-[#E2E8F0] rounded-2xl p-6 sm:p-8 lg:p-10 flex flex-col">
           {/* Unboxed Metadata Row */}
           <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-[#E2E8F0]">
-            <div className="flex items-center gap-2 text-xs sm:text-[13px] font-medium text-[#475569]">
-              <span>{sentence.isCustom ? 'Custom sentence' : sentence.category}</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs sm:text-[13px] font-medium text-[#475569]">
+              <span className="truncate max-w-[200px]">
+                {sentence.sourceType === 'image'
+                  ? 'Custom Image'
+                  : sentence.sourceLabel
+                  ? 'Custom PDF'
+                  : sentence.isCustom
+                  ? 'Custom sentence'
+                  : sentence.category}
+              </span>
+              {sentence.sourcePage && (
+                <>
+                  <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                  <span className="tabular-nums">Page {sentence.sourcePage}</span>
+                </>
+              )}
               <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
               <span>{sentence.difficulty}</span>
               <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
               <span className="tabular-nums">{wordCount} {wordCount === 1 ? 'word' : 'words'}</span>
             </div>
 
-            {!sentence.isCustom && (
+            {(!sentence.isCustom || Boolean(pdfDeck)) && (
               <div className="flex items-center gap-1">
                 <button
                   type="button"
                   onClick={onPrevSentence}
-                  className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors"
+                  className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors cursor-pointer"
                   aria-label="Previous sentence"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -385,7 +475,7 @@ export default function PracticeStage({
                 <button
                   type="button"
                   onClick={onNextSentence}
-                  className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors"
+                  className="p-2 text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg transition-colors cursor-pointer"
                   aria-label="Next sentence"
                 >
                   <ArrowRight className="w-4 h-4" />

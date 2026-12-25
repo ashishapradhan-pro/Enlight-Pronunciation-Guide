@@ -334,6 +334,123 @@ app.post('/api/tts', async (req: Request, res: Response) => {
   }
 });
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+function normalizeImageMime(raw: string): string {
+  const base = raw.split(';')[0].trim().toLowerCase();
+  if (base === 'image/jpg') return 'image/jpeg';
+  return base;
+}
+
+const ocrSchema = {
+  type: 'object',
+  properties: {
+    sentences: {
+      type: 'array',
+      description:
+        'Ordered list of complete, clean English sentences or readable phrases extracted from the image for pronunciation practice. Maximum 120 items.',
+      items: {
+        type: 'string',
+      },
+    },
+    note: {
+      type: 'string',
+      description: 'Short plain note if no clear text was found or if parts of the image were blurry; otherwise empty string.',
+    },
+  },
+  required: ['sentences', 'note'],
+};
+
+app.post('/api/extract-image', async (req: Request, res: Response) => {
+  try {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(500).json({
+        error: 'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { imageBase64, mimeType } = req.body ?? {};
+    if (typeof imageBase64 !== 'string' || !imageBase64.trim()) {
+      res.status(400).json({ error: 'No image data was received. Please try uploading again.' });
+      return;
+    }
+
+    const cleanMime = typeof mimeType === 'string' ? normalizeImageMime(mimeType) : 'image/jpeg';
+    if (!ALLOWED_IMAGE_MIMES.has(cleanMime)) {
+      res.status(400).json({ error: `Unsupported image format (${cleanMime}).` });
+      return;
+    }
+
+    if (imageBase64.length > 6_000_000) {
+      res.status(400).json({ error: 'That image is too large. Please choose a smaller photo.' });
+      return;
+    }
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction: [
+        'You transcribe visible text from images so students can read each sentence aloud for pronunciation practice.',
+        'Read all clear, readable text in natural reading order (top to bottom, left to right).',
+        'Fix awkward line breaks inside sentences so each item in "sentences" reads smoothly as one natural sentence or concise phrase.',
+        'Keep each item under 240 characters; split very long paragraphs into natural sentences.',
+        'Skip pure UI chrome, decorative watermarks, or lone page numbers.',
+        'Never invent or guess words that are not visible in the image. If no readable text is present, return an empty sentences array and explain briefly in "note".',
+      ].join(' '),
+      generation_config: {
+        thinking_level: 'low',
+      },
+      input: [
+        {
+          type: 'image',
+          mime_type: cleanMime,
+          data: imageBase64.trim(),
+        },
+        {
+          type: 'text',
+          text: 'Extract every readable sentence from this image in natural reading order for pronunciation practice and return the JSON.',
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: ocrSchema,
+      },
+    });
+
+    const rawText = interaction.output_text?.trim();
+    if (!rawText) {
+      res.status(502).json({
+        error: 'Could not extract text from this image. Please try again.',
+      });
+      return;
+    }
+
+    const parsed = JSON.parse(rawText) as { sentences?: unknown; note?: unknown };
+    const sentences = Array.isArray(parsed.sentences)
+      ? parsed.sentences
+          .filter((s): s is string => typeof s === 'string')
+          .map((s) => s.trim().replace(/\s+/g, ' '))
+          .filter((s) => s.length >= 3)
+          .slice(0, 120)
+      : [];
+    const note = typeof parsed.note === 'string' ? parsed.note.trim() : '';
+
+    res.json({ sentences, note });
+  } catch (err) {
+    console.error('Error in /api/extract-image:', err);
+    const { status, message } = getFriendlyApiError(err);
+    res.status(status).json({ error: message });
+  }
+});
+
 async function startServer() {
   if (isProduction) {
     const distPath = path.resolve(__dirname, 'dist');

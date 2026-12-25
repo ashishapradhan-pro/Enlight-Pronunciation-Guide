@@ -154,7 +154,12 @@ export async function saveCandidateAttempt(
     : 'needs_practice';
   const sentenceId = sanitizeSentenceId(sentence.id);
   const targetSentence = truncate(sentence.text, 350) || 'Practice sentence';
-  const category = truncate(sentence.isCustom ? 'Custom sentence' : sentence.category, 60) || 'Everyday Speech';
+  const categoryLabel = sentence.sourceLabel
+    ? `${sentence.sourceType === 'image' ? 'Custom Image' : 'Custom PDF'} (${sentence.sourceLabel})`
+    : sentence.isCustom
+    ? 'Custom sentence'
+    : sentence.category;
+  const category = truncate(categoryLabel, 60) || 'Everyday Speech';
   const heardSentence = truncate(analysis.heardSentence, 400);
   const encouragement = truncate(analysis.encouragement, 300);
 

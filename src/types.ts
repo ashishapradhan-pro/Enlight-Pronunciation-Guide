@@ -16,6 +16,17 @@ export interface PracticeSentence {
   focusNote: string;
   focusWords: string[];
   isCustom?: boolean;
+  sourceLabel?: string;
+  sourcePage?: number;
+  sourceType?: 'pdf' | 'image';
+}
+
+export interface CustomPdfDeck {
+  fileName: string;
+  pageCount: number;
+  sentences: PracticeSentence[];
+  sourceType?: 'pdf' | 'image';
+  previewUrl?: string;
 }
 
 export type WordStatus = 'correct' | 'needs_work' | 'missed';

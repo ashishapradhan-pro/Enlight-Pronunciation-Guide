@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { Loader2, Plus } from 'lucide-react';
+import { FileUp, ImagePlus, Loader2, Plus } from 'lucide-react';
 import type {
   AppView,
+  CustomPdfDeck,
   LeaderboardEntry,
   PracticeHistoryEntry,
   PracticeSentence,
@@ -27,6 +28,7 @@ import {
 } from './lib/leaderboardStore';
 import AuthScreen from './components/AuthScreen';
 import PracticeStage from './components/PracticeStage';
+import type { CustomInputMode } from './components/CustomInputPanel';
 import LibraryView from './components/LibraryView';
 import SoundGuideView from './components/SoundGuideView';
 import LeaderboardView from './components/LeaderboardView';
@@ -40,7 +42,10 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>('practice');
   const [sentenceIndex, setSentenceIndex] = useState(0);
   const [customSentence, setCustomSentence] = useState<PracticeSentence | null>(null);
+  const [pdfDeck, setPdfDeck] = useState<CustomPdfDeck | null>(null);
+  const [pdfSentenceIndex, setPdfSentenceIndex] = useState(0);
   const [customEditorOpen, setCustomEditorOpen] = useState(false);
+  const [customEditorMode, setCustomEditorMode] = useState<CustomInputMode>('text');
 
   const [history, setHistory] = useState<PracticeHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -56,7 +61,11 @@ export default function App() {
   const [audioError, setAudioError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const currentSentence = customSentence ?? PRACTICE_SENTENCES[sentenceIndex];
+  const currentSentence =
+    customSentence ??
+    (pdfDeck ? pdfDeck.sentences[pdfSentenceIndex] ?? pdfDeck.sentences[0] : PRACTICE_SENTENCES[sentenceIndex]);
+  const activeIndex = pdfDeck && !customSentence ? pdfSentenceIndex : sentenceIndex;
+  const activeTotal = pdfDeck && !customSentence ? pdfDeck.sentences.length : PRACTICE_SENTENCES.length;
 
   // Run Firestore connection validation once on boot
   useEffect(() => {
@@ -79,7 +88,13 @@ export default function App() {
         setLeaderboardLoading(false);
         setActiveView('practice');
         setCustomSentence(null);
+        setPdfDeck((prev) => {
+          if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+          return null;
+        });
+        setPdfSentenceIndex(0);
         setCustomEditorOpen(false);
+        setCustomEditorMode('text');
       }
     });
     return unsubscribe;
@@ -235,19 +250,36 @@ export default function App() {
   const handlePrevSentence = () => {
     stopActiveAudio();
     setCustomSentence(null);
+    if (pdfDeck) {
+      setPdfSentenceIndex((prev) => (prev - 1 + pdfDeck.sentences.length) % pdfDeck.sentences.length);
+      return;
+    }
     setSentenceIndex((prev) => (prev - 1 + PRACTICE_SENTENCES.length) % PRACTICE_SENTENCES.length);
   };
 
   const handleNextSentence = () => {
     stopActiveAudio();
     setCustomSentence(null);
+    if (pdfDeck) {
+      setPdfSentenceIndex((prev) => (prev + 1) % pdfDeck.sentences.length);
+      return;
+    }
     setSentenceIndex((prev) => (prev + 1) % PRACTICE_SENTENCES.length);
   };
+
+  const clearActiveDeck = useCallback(() => {
+    setPdfDeck((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setPdfSentenceIndex(0);
+  }, []);
 
   const handleSelectSentence = (sentence: PracticeSentence) => {
     stopActiveAudio();
     const idx = PRACTICE_SENTENCES.findIndex((s) => s.id === sentence.id);
     if (idx >= 0) {
+      clearActiveDeck();
       setCustomSentence(null);
       setSentenceIndex(idx);
     } else {
@@ -266,6 +298,7 @@ export default function App() {
 
   const handleSubmitCustomSentence = (text: string) => {
     stopActiveAudio();
+    clearActiveDeck();
     setCustomSentence({
       id: `custom-${Date.now()}`,
       text,
@@ -281,6 +314,25 @@ export default function App() {
       isCustom: true,
     });
     setActiveView('practice');
+  };
+
+  const handleLoadPdfDeck = (deck: CustomPdfDeck, startIndex = 0) => {
+    stopActiveAudio();
+    setCustomSentence(null);
+    setPdfDeck((prev) => {
+      if (prev?.previewUrl && prev.previewUrl !== deck.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return deck;
+    });
+    setPdfSentenceIndex(Math.max(0, Math.min(deck.sentences.length - 1, startIndex)));
+    setActiveView('practice');
+  };
+
+  const handleExitPdfDeck = () => {
+    stopActiveAudio();
+    clearActiveDeck();
+    setCustomSentence(null);
   };
 
   const handleAnalysisComplete = async (
@@ -343,8 +395,9 @@ export default function App() {
     }
   };
 
-  const handleOpenCustomEditor = () => {
+  const handleOpenCustomEditor = (mode: CustomInputMode = 'text') => {
     setActiveView('practice');
+    setCustomEditorMode(mode);
     setCustomEditorOpen(true);
   };
 
@@ -470,24 +523,53 @@ export default function App() {
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={handleOpenCustomEditor}
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#1D4ED8] hover:text-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>Custom Sentence</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-4 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleOpenCustomEditor('image')}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#334155] hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ImagePlus className="w-4 h-4" aria-hidden="true" />
+              <span>Upload Image</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenCustomEditor('pdf')}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#334155] hover:text-[#0F172A] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileUp className="w-4 h-4" aria-hidden="true" />
+              <span>Upload PDF</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenCustomEditor('text')}
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#1D4ED8] hover:text-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Custom Sentence</span>
+            </button>
+          </div>
         </div>
 
         {activeView === 'practice' && (
           <PracticeStage
             sentence={currentSentence}
-            sentenceIndex={sentenceIndex}
-            totalSentences={PRACTICE_SENTENCES.length}
+            sentenceIndex={activeIndex}
+            totalSentences={activeTotal}
             customEditorOpen={customEditorOpen}
+            customEditorMode={customEditorMode}
             onCloseCustomEditor={() => setCustomEditorOpen(false)}
             onSubmitCustomSentence={handleSubmitCustomSentence}
+            pdfDeck={pdfDeck}
+            onLoadPdfDeck={handleLoadPdfDeck}
+            onSelectPdfIndex={(index) => {
+              stopActiveAudio();
+              setCustomSentence(null);
+              setPdfSentenceIndex(index);
+            }}
+            onExitPdfDeck={handleExitPdfDeck}
             onPrevSentence={handlePrevSentence}
             onNextSentence={handleNextSentence}
             onAnalysisComplete={(sentence, analysis) => {

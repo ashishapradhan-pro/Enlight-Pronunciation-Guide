@@ -7,6 +7,9 @@
     },
     "api/tts.ts": {
       "maxDuration": 30
+    },
+    "api/extract-image.ts": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
