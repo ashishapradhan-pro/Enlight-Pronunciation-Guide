@@ -2,7 +2,9 @@ import { useState } from 'react';
 import { AlertTriangle, Eye, EyeOff, ExternalLink, Loader2 } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
+  GoogleAuthProvider,
   signInWithEmailAndPassword,
+  signInWithPopup,
   updateProfile,
 } from 'firebase/auth';
 import { auth } from '../lib/firebase';
@@ -11,9 +13,14 @@ import {
   FIREBASE_CONSOLE_AUTH_URL,
   mapAuthError,
   normalizeCandidateId,
+  sanitizeCandidateIdFromEmail,
   validateCandidateId,
 } from '../lib/candidateAuth';
-import { createCandidateProfile, type CandidateProfileData } from '../lib/historyStore';
+import {
+  createCandidateProfile,
+  getCandidateProfile,
+  type CandidateProfileData,
+} from '../lib/historyStore';
 
 interface AuthScreenProps {
   onAuthenticated: (profile: CandidateProfileData) => void;
@@ -27,6 +34,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [needsProviderSetup, setNeedsProviderSetup] = useState(false);
 
@@ -76,10 +84,43 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
       }
     } catch (err) {
       const display = mapAuthError(err);
-      setErrorMessage(display.message);
-      setNeedsProviderSetup(Boolean(display.needsProviderSetup));
+      if (!display.silent) {
+        setErrorMessage(display.message);
+        setNeedsProviderSetup(Boolean(display.needsProviderSetup));
+      }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setErrorMessage(null);
+    setNeedsProviderSetup(false);
+    setGoogleSubmitting(true);
+
+    try {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({ prompt: 'select_account' });
+      const cred = await signInWithPopup(auth, provider);
+
+      const existing = await getCandidateProfile(cred.user.uid).catch(() => null);
+      if (existing) {
+        onAuthenticated(existing);
+        return;
+      }
+
+      const derivedId = sanitizeCandidateIdFromEmail(cred.user.email, cred.user.uid);
+      const cleanName = (cred.user.displayName || derivedId).trim().slice(0, 60) || derivedId;
+      const profile = await createCandidateProfile(cred.user.uid, derivedId, cleanName);
+      onAuthenticated(profile);
+    } catch (err) {
+      const display = mapAuthError(err);
+      if (!display.silent) {
+        setErrorMessage(display.message);
+        setNeedsProviderSetup(Boolean(display.needsProviderSetup));
+      }
+    } finally {
+      setGoogleSubmitting(false);
     }
   };
 
@@ -113,7 +154,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 Clearer speech, tracked for every candidate.
               </h1>
               <p className="text-[15px] text-[#475569] leading-relaxed max-w-md">
-                Sign in with your User ID to read sentences aloud, hear clear reference pronunciation, and review your own word-by-word coaching history.
+                Sign in with your Google account or User ID to read sentences aloud, hear clear reference pronunciation, and review your own word-by-word coaching history.
               </p>
             </div>
 
@@ -299,7 +340,7 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
 
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || googleSubmitting}
                 className="w-full mt-2 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#93C5FD] text-white text-sm font-semibold transition-colors cursor-pointer disabled:cursor-wait"
               >
                 {submitting ? (
@@ -312,6 +353,50 @@ export default function AuthScreen({ onAuthenticated }: AuthScreenProps) {
                 )}
               </button>
             </form>
+
+            <div className="my-5 flex items-center gap-3" aria-hidden="true">
+              <div className="flex-1 h-px bg-[#E2E8F0]" />
+              <span className="text-xs font-medium text-[#64748B] uppercase tracking-wider">
+                or
+              </span>
+              <div className="flex-1 h-px bg-[#E2E8F0]" />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignIn()}
+              disabled={submitting || googleSubmitting}
+              className="w-full inline-flex items-center justify-center gap-2.5 px-5 py-2.5 rounded-lg border border-[#CBD5E1] bg-white hover:bg-[#F8FAFC] disabled:opacity-60 text-[#0F172A] text-sm font-medium transition-colors cursor-pointer disabled:cursor-wait"
+            >
+              {googleSubmitting ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin text-[#475569]" aria-hidden="true" />
+                  <span>Connecting Google account...</span>
+                </>
+              ) : (
+                <>
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.4 3.62v3.01h3.88c2.27-2.09 3.58-5.17 3.58-8.84z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.88-3.01c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.71-4.95H1.28v3.1A12 12 0 0 0 12 24z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.29 14.29a7.2 7.2 0 0 1 0-4.58v-3.1H1.28a12 12 0 0 0 0 10.78l4.01-3.1z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4.01 3.1c.94-2.84 3.59-4.95 6.71-4.95z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </>
+              )}
+            </button>
 
             <p className="text-xs text-[#64748B] text-center mt-5">
               {mode === 'login' ? 'New candidate? ' : 'Already have a User ID? '}

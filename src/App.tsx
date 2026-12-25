@@ -12,7 +12,7 @@ import type {
 import { PRACTICE_SENTENCES } from './data/sentences';
 import { fetchReferenceAudioUrl } from './utils/audio';
 import { auth, testConnection } from './lib/firebase';
-import { emailToCandidateId } from './lib/candidateAuth';
+import { emailToCandidateId, sanitizeCandidateIdFromEmail } from './lib/candidateAuth';
 import {
   clearCandidateHistory,
   getCandidateProfile,
@@ -118,10 +118,11 @@ export default function App() {
         ]);
         if (cancelled) return;
 
+        const fallbackId = sanitizeCandidateIdFromEmail(auth.currentUser?.email, uid);
         const resolvedProfile: CandidateProfileData = profile ?? {
           userId: uid,
-          candidateId: emailToCandidateId(auth.currentUser?.email),
-          displayName: auth.currentUser?.displayName || emailToCandidateId(auth.currentUser?.email),
+          candidateId: fallbackId,
+          displayName: (auth.currentUser?.displayName || fallbackId).slice(0, 60),
         };
         setCandidateProfile(resolvedProfile);
         setHistory(entries);

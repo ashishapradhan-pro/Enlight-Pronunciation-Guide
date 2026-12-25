@@ -195,24 +195,10 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
 
     const cleanedSentence = targetSentence.trim();
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    // Step 1: Fast verbatim audio transcription so skipped/mispronounced words cannot be guessed from the target sentence
+    const transcribeInteraction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
       store: false,
-      system_instruction: [
-        'You are a warm, accurate English pronunciation coach helping students improve their spoken clarity.',
-        'Listen closely to the actual audio sounds (consonants, vowels, silent letters, final endings, syllable stress, and omitted words). Do not rely only on guessing intended meaning.',
-        'Be fair about natural regional accents: only mark a word as "needs_work" when a specific sound, stress pattern, silent letter, or ending genuinely affects clarity or accuracy.',
-        'Mark a word as "missed" if the student skipped it completely or said a completely unrelated word.',
-        'If the audio is silent, only background noise, or too quiet to hear, mark words as "missed", explain clearly in heardSentence and encouragement, and give a calm retry tip.',
-        'Keep every simpleTip practical, concrete, and easy for a student to follow in one breath (maximum 18 words, focusing on tongue, lips, airflow, or stressed syllable). Avoid heavy linguistic jargon.',
-        'Return exactly one item in "words" for every word in the target sentence, in exact original order.',
-        'For words with status "correct", set heardAs, simpleTip, phoneticCue, and focusArea to empty strings "".',
-        'Calculate accuracyPercent honestly as the percentage of words clearly pronounced.',
-        'Set overallStatus to "clear" if accuracy >= 90 and no missed words, "almost" if accuracy >= 65, otherwise "needs_practice".',
-      ].join(' '),
-      generation_config: {
-        thinking_level: 'low',
-      },
       input: [
         {
           type: 'audio',
@@ -221,9 +207,55 @@ app.post('/api/analyze', async (req: Request, res: Response) => {
         },
         {
           type: 'text',
-          text: `Target sentence the student tried to read aloud:\n"${cleanedSentence}"\n\nAnalyze the student's actual pronunciation word by word and respond with the structured JSON.`,
+          text: 'Transcribe this English speech verbatim. Do not fix mistakes or add words. If the audio is silent or only background noise, output exactly: __SILENT__',
         },
       ],
+    });
+
+    const rawTranscript = transcribeInteraction.output_text?.trim() ?? '';
+    const isSilent = !rawTranscript || rawTranscript === '__SILENT__' || rawTranscript.includes('__SILENT__');
+
+    if (isSilent) {
+      const targetWords = cleanedSentence
+        .split(/\s+/)
+        .map((w) => w.replace(/^[^a-zA-Z0-9']+|[^a-zA-Z0-9']+$/g, ''))
+        .filter(Boolean);
+      res.json({
+        heardSentence: 'No clear speech was heard.',
+        overallStatus: 'needs_practice',
+        encouragement: 'It sounded very quiet. Move closer to the microphone and try reading the sentence again.',
+        accuracyPercent: 0,
+        words: targetWords.map((word) => ({
+          word,
+          status: 'missed',
+          heardAs: '',
+          simpleTip: 'Speak slightly louder and closer to your microphone.',
+          phoneticCue: '',
+          focusArea: 'No audio heard',
+        })),
+      });
+      return;
+    }
+
+    // Step 2: Fast word-by-word comparison & coaching tips
+    const interaction = await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      store: false,
+      system_instruction: [
+        'You are a warm, accurate English pronunciation coach helping students improve their spoken clarity.',
+        'Compare EVERY word in the target sentence in exact original order against the verbatim transcript of what the student actually said.',
+        'Ignore punctuation, capitalization, and British/American spelling variants (e.g. dialogue/dialog, colour/color) — mark those as "correct".',
+        'Mark a word as "correct" when it matches cleanly; set heardAs, simpleTip, phoneticCue, and focusArea to empty strings "".',
+        'Mark a word as "needs_work" when the transcript shows a close substitution, wrong ending, or misheard word (e.g. "tree" for "three", "light" for "right"). Explain how it sounded in heardAs and give a concrete mouth-position tip under 18 words.',
+        'Mark a word as "missed" if it was skipped completely or replaced by an unrelated word. Give a brief, encouraging reminder tip.',
+        'Set heardSentence strictly to the verbatim transcript provided.',
+        'Calculate accuracyPercent honestly as the integer percentage of target words marked "correct".',
+        'Set overallStatus to "clear" if accuracyPercent >= 90 and no missed words, "almost" if accuracyPercent >= 65, otherwise "needs_practice".',
+      ].join(' '),
+      generation_config: {
+        thinking_level: 'low',
+      },
+      input: `Target sentence:\n"${cleanedSentence}"\n\nVerbatim transcript of what the student actually said:\n"${rawTranscript}"\n\nEvaluate word by word and respond with the structured JSON.`,
       response_format: {
         type: 'text',
         mime_type: 'application/json',

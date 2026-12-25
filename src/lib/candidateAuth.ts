@@ -38,9 +38,38 @@ export function emailToCandidateId(email: string | null | undefined): string {
   return email.split('@')[0] || 'candidate';
 }
 
+/**
+ * Derives a candidateId guaranteed to satisfy CANDIDATE_ID_PATTERN
+ * (`^[a-z0-9][a-z0-9._-]{2,31}$`) from any real email address (e.g. Gmail).
+ */
+export function sanitizeCandidateIdFromEmail(
+  email: string | null | undefined,
+  uid: string
+): string {
+  const rawLocal = (email || '').split('@')[0]?.toLowerCase() || '';
+  const suffix = (uid || 'user').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 6) || 'user';
+
+  let cleaned = rawLocal
+    .replace(/[^a-z0-9._-]+/g, '.')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^[^a-z0-9]+/, '')
+    .replace(/[^a-z0-9]+$/, '');
+
+  if (cleaned.length < 3) {
+    cleaned = `${cleaned || 'user'}-${suffix}`;
+  }
+
+  cleaned = cleaned.slice(0, 32).replace(/[^a-z0-9]+$/, '');
+  if (!CANDIDATE_ID_PATTERN.test(cleaned)) {
+    cleaned = `user-${suffix}`.slice(0, 32);
+  }
+  return cleaned;
+}
+
 export interface AuthErrorDisplay {
   message: string;
   needsProviderSetup?: boolean;
+  silent?: boolean;
 }
 
 export function mapAuthError(err: unknown): AuthErrorDisplay {
@@ -50,6 +79,28 @@ export function mapAuthError(err: unknown): AuthErrorDisplay {
       : '';
 
   switch (code) {
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return {
+        silent: true,
+        message: '',
+      };
+    case 'auth/popup-blocked':
+      return {
+        message:
+          'Your browser blocked the Google sign-in popup. Please allow popups for this site and try again.',
+      };
+    case 'auth/unauthorized-domain':
+      return {
+        needsProviderSetup: true,
+        message:
+          'This domain is not yet authorized for Google sign-in in Firebase Console. Add it under Authentication > Settings > Authorized domains.',
+      };
+    case 'auth/account-exists-with-different-credential':
+      return {
+        message:
+          'An account already exists with this email using a different sign-in method.',
+      };
     case 'auth/email-already-in-use':
       return {
         message: 'That User ID is already taken. Try logging in or pick a different User ID.',
@@ -76,7 +127,7 @@ export function mapAuthError(err: unknown): AuthErrorDisplay {
       return {
         needsProviderSetup: true,
         message:
-          'User ID & password sign-in is not enabled yet in Firebase Console. Open Authentication > Sign-in method, enable Email/Password, and click Save.',
+          'This sign-in method is not enabled yet in Firebase Console. Open Authentication > Sign-in method, enable Email/Password and Google, and click Save.',
       };
     default:
       return {

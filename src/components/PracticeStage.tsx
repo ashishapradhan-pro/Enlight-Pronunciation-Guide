@@ -229,6 +229,10 @@ export default function PracticeStage({
         const fallback =
           response.status === 404
             ? 'The pronunciation analysis endpoint (/api/analyze) was not found on this deployment. Please redeploy with the API functions and GEMINI_API_KEY configured.'
+            : response.status === 504 || response.status === 502
+            ? 'Evaluation timed out. Please try recording a slightly shorter attempt and check again.'
+            : response.status === 413
+            ? 'That recording was too large to send. Please keep your attempt shorter.'
             : `Could not evaluate your pronunciation (status ${response.status}). Please try again.`;
         throw new Error(data.error || fallback);
       }
