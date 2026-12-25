@@ -16,17 +16,17 @@ import { db, handleFirestoreError, OperationType } from './firebase';
 
 export const LEVEL_TIERS: { level: CandidateLevel; minPoints: number }[] = [
   { level: 'Beginner', minPoints: 0 },
-  { level: 'Intermediate', minPoints: 500 },
-  { level: 'Speaker', minPoints: 1500 },
-  { level: 'Expert', minPoints: 3000 },
+  { level: 'Intermediate', minPoints: 2501 },
+  { level: 'Speaker', minPoints: 5001 },
+  { level: 'Expert', minPoints: 10001 },
 ];
 
 export function computePointsForAttempt(accuracyPercent: number, flaggedCount: number): number {
   const clamped = Math.max(0, Math.min(100, Math.round(accuracyPercent)));
-  const base = 20;
-  const accuracyBonus = Math.round(clamped * 0.8); // 0 to 80
-  const perfectBonus = flaggedCount === 0 && clamped >= 95 ? 15 : 0;
-  return base + accuracyBonus + perfectBonus; // always 20..115
+  const base = 5;
+  const accuracyBonus = Math.round(clamped * 0.1); // 0 to 10
+  const perfectBonus = flaggedCount === 0 && clamped >= 95 ? 10 : 0;
+  return base + accuracyBonus + perfectBonus; // always 5..25
 }
 
 export function getLevelForPoints(points: number): CandidateLevel {
@@ -74,10 +74,7 @@ function parseEntry(docId: string, data: Record<string, unknown>): LeaderboardEn
       : new Date().toISOString();
 
   const points = Math.max(0, Math.round(Number(data.points) || 0));
-  const rawLevel = String(data.level || '');
-  const validLevel = LEVEL_TIERS.some((t) => t.level === rawLevel)
-    ? (rawLevel as CandidateLevel)
-    : getLevelForPoints(points);
+  const validLevel = getLevelForPoints(points);
 
   return {
     userId: String(data.userId || docId),

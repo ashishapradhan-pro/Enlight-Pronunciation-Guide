@@ -228,21 +228,21 @@ export default function LeaderboardView({
               )}
             </div>
 
-            <div className="grid grid-cols-3 gap-3 pt-1">
-              <div>
-                <p className="text-lg font-semibold tabular-nums">
+            <div className="flex items-start justify-between gap-4 pt-1 flex-wrap sm:flex-nowrap">
+              <div className="min-w-0 shrink-0">
+                <p className="text-lg font-semibold tabular-nums leading-7">
                   {(myEntry?.points ?? 0).toLocaleString()}
                 </p>
                 <p className="text-[11px] text-white/65">points</p>
               </div>
-              <div>
-                <p className="text-lg font-semibold">
+              <div className="min-w-0">
+                <p className="text-base font-semibold leading-7 whitespace-nowrap">
                   {myEntry?.level ?? 'Beginner'}
                 </p>
                 <p className="text-[11px] text-white/65">level</p>
               </div>
-              <div>
-                <p className="text-lg font-semibold tabular-nums">
+              <div className="min-w-0 shrink-0 text-right">
+                <p className="text-lg font-semibold tabular-nums leading-7">
                   {myEntry ? `${myEntry.avgAccuracy}%` : '—'}
                 </p>
                 <p className="text-[11px] text-white/65">avg clarity</p>
@@ -306,23 +306,30 @@ export default function LeaderboardView({
             <ul className="space-y-1.5 text-xs text-[#475569] leading-relaxed">
               <li className="flex justify-between gap-2">
                 <span>Each completed sentence</span>
-                <span className="font-mono text-[#0F172A] tabular-nums">+20 pts</span>
+                <span className="font-mono text-[#0F172A] tabular-nums">+5 pts</span>
               </li>
               <li className="flex justify-between gap-2">
                 <span>Clarity bonus (up to 100%)</span>
-                <span className="font-mono text-[#0F172A] tabular-nums">up to +80 pts</span>
+                <span className="font-mono text-[#0F172A] tabular-nums">up to +10 pts</span>
               </li>
               <li className="flex justify-between gap-2">
                 <span>Zero flagged words (95%+)</span>
-                <span className="font-mono text-[#0F172A] tabular-nums">+15 pts</span>
+                <span className="font-mono text-[#0F172A] tabular-nums">+10 pts</span>
               </li>
             </ul>
-            <div className="pt-3 border-t border-[#F1F5F9] flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[#64748B]">
-              {LEVEL_TIERS.map((tier) => (
-                <span key={tier.level} className="tabular-nums">
-                  {tier.level} {tier.minPoints.toLocaleString()}+
-                </span>
-              ))}
+            <div className="pt-3 border-t border-[#F1F5F9] space-y-1.5 text-[11px] text-[#64748B]">
+              {LEVEL_TIERS.map((tier, idx) => {
+                const nextTier = LEVEL_TIERS[idx + 1];
+                const rangeLabel = nextTier
+                  ? `${tier.minPoints.toLocaleString()}–${(nextTier.minPoints - 1).toLocaleString()} pts`
+                  : `${tier.minPoints.toLocaleString()}+ pts`;
+                return (
+                  <div key={tier.level} className="flex justify-between gap-2">
+                    <span className="font-medium text-[#475569]">{tier.level}</span>
+                    <span className="font-mono tabular-nums">{rangeLabel}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

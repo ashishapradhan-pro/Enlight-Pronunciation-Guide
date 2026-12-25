@@ -226,7 +226,7 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidLeaderboardEntry(incoming(), userId)
         && incoming().attemptsCount <= 50
-        && incoming().points <= incoming().attemptsCount * 115
+        && incoming().points <= incoming().attemptsCount * 25
         && incoming().totalAccuracySum <= incoming().attemptsCount * 100
         && incoming().clearCount <= incoming().attemptsCount
         && incoming().updatedAt == request.time;
@@ -254,8 +254,8 @@ service cloud.firestore {
               'updatedAt'
             ])
             && incoming().attemptsCount == existing().attemptsCount + 1
-            && incoming().points >= existing().points + 20
-            && incoming().points <= existing().points + 115
+            && incoming().points >= existing().points + 5
+            && incoming().points <= existing().points + 25
             && incoming().totalAccuracySum >= existing().totalAccuracySum
             && incoming().totalAccuracySum <= existing().totalAccuracySum + 100
             && incoming().clearCount >= existing().clearCount
