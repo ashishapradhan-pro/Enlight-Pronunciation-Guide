@@ -1,5 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
-
 interface VercelLikeRequest {
   method?: string;
   query?: Record<string, string | string[] | undefined>;
@@ -14,38 +12,19 @@ interface VercelLikeResponse {
   setHeader: (name: string, value: string) => void;
 }
 
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const DEEPSEEK_API_BASE = 'https://api.deepseek.com';
 
 const ttsCache = new Map<string, { audioBase64: string; mimeType: string }>();
 const inFlightTts = new Map<string, Promise<{ audioBase64: string; mimeType: string }>>();
 const MAX_TTS_CACHE_SIZE = 120;
 const EDGE_CACHE_CONTROL = 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400';
 
-function isDailyQuotaError(err: unknown): boolean {
-  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return message.includes('per day') || message.includes('daily');
-}
-
-function isRetryableRateLimit(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
+function isRetryableStatus(err: unknown): boolean {
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
-  const isRateOrBusy =
-    statusCandidate === 429 ||
-    statusCandidate === 503 ||
-    message.includes('RESOURCE_EXHAUSTED') ||
-    message.includes('UNAVAILABLE');
-  return isRateOrBusy && !isDailyQuotaError(err);
+  return statusCandidate === 429 || statusCandidate === 503;
 }
 
 async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -55,7 +34,7 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
       return await fn();
     } catch (err) {
       lastError = err;
-      if (attempt >= maxRetries || !isRetryableRateLimit(err)) {
+      if (attempt >= maxRetries || !isRetryableStatus(err)) {
         throw err;
       }
       const delayMs = Math.min(2500, 650 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
@@ -66,30 +45,43 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
 }
 
 function getFriendlyApiError(err: unknown): { status: number; message: string } {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
 
-  if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || statusCandidate === 403) {
+  if (statusCandidate === 401 || statusCandidate === 403) {
     return {
-      status: 403,
+      status: statusCandidate,
       message:
-        'Your Gemini API key could not be verified. Please check GEMINI_API_KEY in your hosting environment variables.',
+        'Your DeepSeek API key could not be verified. Please check DEEPSEEK_API_KEY in your hosting environment variables.',
     };
   }
 
-  if (message.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429) {
+  if (statusCandidate === 402 || message.includes('insufficient balance')) {
+    return {
+      status: 402,
+      message:
+        'Your DeepSeek API account has insufficient balance. Please top up your DeepSeek balance and try again.',
+    };
+  }
+
+  if (statusCandidate === 429) {
     return {
       status: 429,
-      message: isDailyQuotaError(err)
-        ? 'Daily speech quota has been reached for this app. Please try again after the quota resets or ask your instructor to enable billing on the API key.'
-        : 'The speech service is temporarily busy. Please wait a few seconds and try again.',
+      message: 'The speech service is temporarily busy. Please wait a few seconds and try again.',
     };
   }
 
-  if (statusCandidate === 400 || message.includes('INVALID_ARGUMENT')) {
+  if (statusCandidate === 503 || statusCandidate === 504 || message.includes('timeout')) {
+    return {
+      status: statusCandidate === 504 ? 504 : 503,
+      message: 'Reference audio service is temporarily unavailable. Please try again shortly.',
+    };
+  }
+
+  if (statusCandidate === 400) {
     return {
       status: 400,
       message: 'We could not generate reference audio for that text.',
@@ -100,6 +92,12 @@ function getFriendlyApiError(err: unknown): { status: number; message: string } 
     status: 500,
     message: 'Could not generate reference audio right now. Please try again.',
   };
+}
+
+function makeHttpError(message: string, status: number): Error & { status: number } {
+  const err = new Error(message) as Error & { status: number };
+  err.status = status;
+  return err;
 }
 
 async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unknown>> {
@@ -150,24 +148,21 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    if (!apiKey) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured in your hosting environment variables.',
+        error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
       });
       return;
     }
 
     let text: unknown;
-    let slow: unknown;
 
     if (req.method === 'GET') {
       text = readQueryParam(req, 'text');
-      const slowParam = readQueryParam(req, 'slow');
-      slow = slowParam === '1' || slowParam === 'true';
     } else {
       const body = await readJsonBody(req);
       text = body.text;
-      slow = body.slow;
     }
 
     if (typeof text !== 'string' || !text.trim()) {
@@ -181,8 +176,8 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    const isSlow = Boolean(slow);
-    const cacheKey = `${isSlow ? 'slow' : 'normal'}::${cleanText.toLowerCase()}`;
+    // Slow playback is applied on the client via playbackRate so normal & slow share one cached clip
+    const cacheKey = cleanText.toLowerCase();
     const cached = ttsCache.get(cacheKey);
     if (cached) {
       res.setHeader('Cache-Control', EDGE_CACHE_CONTROL);
@@ -192,44 +187,38 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
 
     let pending = inFlightTts.get(cacheKey);
     if (!pending) {
-      const style = isSlow
-        ? 'Slow, very clear, gentle teacher pronunciation enunciating every syllable carefully'
-        : 'Warm, natural, clear English teacher voice';
-
       pending = withRateLimitRetry(async () => {
-        const interaction = await audioAi.interactions.create({
-          model: 'gemini-3.8-flash-lite-tts',
-          input: [
-            {
-              type: 'text',
-              text: cleanText,
-              annotations: [
-                {
-                  type: 'speech_metadata',
-                  style,
-                },
-              ],
-            },
-          ],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [
-              {
-                language: 'en-US',
-                voice: 'Kore',
-              },
-            ],
+        const ttsRes = await fetch(`${DEEPSEEK_API_BASE}/v1/tools/tts`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            'Content-Type': 'application/json',
           },
-          store: false,
+          body: JSON.stringify({
+            text: cleanText,
+            voice_id: 'stella',
+            format: 'wav',
+            filter_markdown: true,
+          }),
+          signal: AbortSignal.timeout(25_000),
         });
 
-        const audio = interaction.output_audio;
-        if (!audio?.data) {
+        if (!ttsRes.ok) {
+          const errorText = await ttsRes.text().catch(() => '');
+          throw makeHttpError(
+            `DeepSeek TTS error (${ttsRes.status})${errorText ? `: ${errorText.slice(0, 200)}` : ''}`,
+            ttsRes.status
+          );
+        }
+
+        const audioArrayBuffer = await ttsRes.arrayBuffer();
+        if (audioArrayBuffer.byteLength === 0) {
           throw new Error('EMPTY_TTS_AUDIO');
         }
+
         return {
-          audioBase64: audio.data,
-          mimeType: audio.mime_type || 'audio/wav',
+          audioBase64: Buffer.from(audioArrayBuffer).toString('base64'),
+          mimeType: 'audio/wav',
         };
       });
 

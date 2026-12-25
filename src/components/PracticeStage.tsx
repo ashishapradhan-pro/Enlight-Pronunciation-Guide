@@ -228,7 +228,7 @@ export default function PracticeStage({
       if (!response.ok || !Array.isArray(data.words)) {
         const fallback =
           response.status === 404
-            ? 'The pronunciation analysis endpoint (/api/analyze) was not found on this deployment. Please redeploy with the API functions and GEMINI_API_KEY configured.'
+            ? 'The pronunciation analysis endpoint (/api/analyze) was not found on this deployment. Please redeploy with the API functions and DEEPSEEK_API_KEY configured.'
             : response.status === 504 || response.status === 502
             ? 'Evaluation timed out. Please try recording a slightly shorter attempt and check again.'
             : response.status === 413

@@ -1,5 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
-
 interface VercelLikeRequest {
   method?: string;
   body?: unknown;
@@ -12,63 +10,22 @@ interface VercelLikeResponse {
   setHeader: (name: string, value: string) => void;
 }
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const DEEPSEEK_API_BASE = 'https://api.deepseek.com';
 
-// Dedicated v1beta client for gemini-3.5-transcribe audio input
-const audioAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
-
-const ALLOWED_AUDIO_MIMES = new Set([
-  'audio/wav',
-  'audio/x-wav',
-  'audio/wave',
-  'audio/mp3',
-  'audio/mpeg',
-  'audio/webm',
-  'audio/ogg',
-  'audio/mp4',
-  'audio/aac',
-  'audio/flac',
-]);
+const ALLOWED_AUDIO_MIMES = new Set(['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg']);
 
 function normalizeMimeType(raw: string): string {
   const base = raw.split(';')[0].trim().toLowerCase();
   if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
-  if (base === 'audio/mpeg') return 'audio/mp3';
   return base;
 }
 
-function isDailyQuotaError(err: unknown): boolean {
-  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return message.includes('per day') || message.includes('daily');
-}
-
-function isRetryableRateLimit(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
+function isRetryableStatus(err: unknown): boolean {
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
-  const isRateOrBusy =
-    statusCandidate === 429 ||
-    statusCandidate === 503 ||
-    message.includes('RESOURCE_EXHAUSTED') ||
-    message.includes('UNAVAILABLE');
-  return isRateOrBusy && !isDailyQuotaError(err);
+  return statusCandidate === 429 || statusCandidate === 503;
 }
 
 async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -78,7 +35,7 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
       return await fn();
     } catch (err) {
       lastError = err;
-      if (attempt >= maxRetries || !isRetryableRateLimit(err)) {
+      if (attempt >= maxRetries || !isRetryableStatus(err)) {
         throw err;
       }
       const delayMs = Math.min(2500, 650 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
@@ -139,30 +96,43 @@ function isExactWordMatch(targetWords: string[], transcript: string): boolean {
 }
 
 function getFriendlyApiError(err: unknown): { status: number; message: string } {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
 
-  if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || statusCandidate === 403) {
+  if (statusCandidate === 401 || statusCandidate === 403) {
     return {
-      status: 403,
+      status: statusCandidate,
       message:
-        'Your Gemini API key could not be verified. Please check GEMINI_API_KEY in your hosting environment variables.',
+        'Your DeepSeek API key could not be verified. Please check DEEPSEEK_API_KEY in your hosting environment variables.',
     };
   }
 
-  if (message.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429) {
+  if (statusCandidate === 402 || message.includes('insufficient balance')) {
+    return {
+      status: 402,
+      message:
+        'Your DeepSeek API account has insufficient balance. Please top up your DeepSeek balance and try again.',
+    };
+  }
+
+  if (statusCandidate === 429) {
     return {
       status: 429,
-      message: isDailyQuotaError(err)
-        ? 'Daily speech quota has been reached for this app. Please try again after the quota resets or ask your instructor to enable billing on the API key.'
-        : 'The speech service is temporarily busy. Please wait a few seconds and try again.',
+      message: 'The speech service is temporarily busy. Please wait a few seconds and try again.',
     };
   }
 
-  if (statusCandidate === 400 || message.includes('INVALID_ARGUMENT')) {
+  if (statusCandidate === 503 || statusCandidate === 504 || message.includes('timeout')) {
+    return {
+      status: statusCandidate === 504 ? 504 : 503,
+      message: 'The speech service is temporarily unavailable or timed out. Please try again shortly.',
+    };
+  }
+
+  if (statusCandidate === 400) {
     return {
       status: 400,
       message:
@@ -175,65 +145,6 @@ function getFriendlyApiError(err: unknown): { status: number; message: string } 
     message: 'Something went wrong while analyzing your recording. Please try again.',
   };
 }
-
-const analysisSchema = {
-  type: 'object',
-  properties: {
-    heardSentence: {
-      type: 'string',
-      description: 'Literal transcription of what the student actually said in the audio.',
-    },
-    overallStatus: {
-      type: 'string',
-      enum: ['clear', 'almost', 'needs_practice'],
-      description: 'Overall pronunciation clarity status.',
-    },
-    encouragement: {
-      type: 'string',
-      description: 'One short, warm, supportive sentence summarizing the attempt.',
-    },
-    accuracyPercent: {
-      type: 'integer',
-      description: 'Integer percentage 0 to 100 reflecting how many words were spoken clearly and accurately.',
-    },
-    words: {
-      type: 'array',
-      description: 'One entry per word in the target sentence, in exact original order.',
-      items: {
-        type: 'object',
-        properties: {
-          word: {
-            type: 'string',
-            description: 'The exact word from the target sentence (without trailing punctuation).',
-          },
-          status: {
-            type: 'string',
-            enum: ['correct', 'needs_work', 'missed'],
-            description: 'correct if clearly pronounced, needs_work if mispronounced or unclear, missed if skipped.',
-          },
-          heardAs: {
-            type: 'string',
-            description: 'Short plain-text description of how it sounded if needs_work or missed; empty string if correct.',
-          },
-          simpleTip: {
-            type: 'string',
-            description: 'One simple, concrete, student-friendly tip (under 18 words) explaining how to say the word right; empty string if correct.',
-          },
-          phoneticCue: {
-            type: 'string',
-            description: 'Simple syllable pronunciation guide like "THOHT · /θɔːt/" if needs_work or missed; empty string if correct.',
-          },
-          focusArea: {
-            type: 'string',
-            description: 'Short 2-3 word label like "TH sound", "Silent letter", "Word stress", "Vowel length", "Final consonant", or "Missed word"; empty string if correct.',
-          },
-        },
-        required: ['word', 'status', 'heardAs', 'simpleTip', 'phoneticCue', 'focusArea'],
-      },
-    },
-  },
-  required: ['heardSentence', 'overallStatus', 'encouragement', 'accuracyPercent', 'words'],
-};
 
 const COACH_SYSTEM_INSTRUCTION = [
   'You are a warm, accurate English pronunciation coach helping students improve their spoken clarity.',
@@ -312,20 +223,69 @@ function normalizeAnalysisPayload(value: unknown, rawTranscript: string): Record
   };
 }
 
+function makeHttpError(message: string, status: number): Error & { status: number } {
+  const err = new Error(message) as Error & { status: number };
+  err.status = status;
+  return err;
+}
+
+async function transcribeWithDeepSeek(
+  audioBase64: string,
+  mimeType: string,
+  apiKey: string
+): Promise<string> {
+  const audioBuffer = Buffer.from(audioBase64, 'base64');
+  if (audioBuffer.byteLength === 0) {
+    throw makeHttpError('Audio recording was empty.', 400);
+  }
+  if (audioBuffer.byteLength > 8 * 1024 * 1024) {
+    throw makeHttpError('Audio recording exceeded the 8 MB limit.', 400);
+  }
+
+  const filename = mimeType === 'audio/ogg' ? 'recording.ogg' : 'recording.wav';
+
+  const response = await withRateLimitRetry(async () => {
+    const formData = new FormData();
+    formData.append('file', new Blob([new Uint8Array(audioBuffer)], { type: mimeType }), filename);
+
+    const res = await fetch(`${DEEPSEEK_API_BASE}/v1/tools/asr`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: formData,
+      signal: AbortSignal.timeout(25_000),
+    });
+
+    if (!res.ok) {
+      const errorText = await res.text().catch(() => '');
+      throw makeHttpError(
+        `DeepSeek ASR error (${res.status})${errorText ? `: ${errorText.slice(0, 200)}` : ''}`,
+        res.status
+      );
+    }
+
+    return res;
+  });
+
+  const data = (await response.json()) as { text?: unknown };
+  return typeof data?.text === 'string' ? data.text.trim() : '';
+}
+
 async function evaluateWithDeepSeek(
   targetSentence: string,
   rawTranscript: string,
   apiKey: string
 ): Promise<Record<string, unknown>> {
   const response = await withRateLimitRetry(async () => {
-    const res = await fetch('https://api.deepseek.com/chat/completions', {
+    const res = await fetch(`${DEEPSEEK_API_BASE}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'deepseek-chat',
+        model: 'deepseek-flash',
         temperature: 0.2,
         response_format: { type: 'json_object' },
         messages: [
@@ -339,16 +299,15 @@ async function evaluateWithDeepSeek(
           },
         ],
       }),
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(25_000),
     });
 
     if (!res.ok) {
       const errorText = await res.text().catch(() => '');
-      const err = new Error(
-        `DeepSeek API error (${res.status})${errorText ? `: ${errorText.slice(0, 200)}` : ''}`
-      ) as Error & { status?: number };
-      err.status = res.status;
-      throw err;
+      throw makeHttpError(
+        `DeepSeek API error (${res.status})${errorText ? `: ${errorText.slice(0, 200)}` : ''}`,
+        res.status
+      );
     }
 
     return res;
@@ -369,7 +328,6 @@ async function evaluateWithDeepSeek(
 
   return normalized;
 }
-
 
 async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object') {
@@ -403,9 +361,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    if (!apiKey) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured in your hosting environment variables.',
+        error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
       });
       return;
     }
@@ -430,7 +389,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
 
     const cleanMime = typeof mimeType === 'string' ? normalizeMimeType(mimeType) : 'audio/wav';
     if (!ALLOWED_AUDIO_MIMES.has(cleanMime)) {
-      res.status(400).json({ error: `Unsupported audio format (${cleanMime}).` });
+      res.status(400).json({
+        error: `Unsupported audio format (${cleanMime}). Please record WAV or Ogg Opus audio.`,
+      });
       return;
     }
 
@@ -440,31 +401,12 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     }
 
     const cleanedSentence = targetSentence.trim();
-
-    // Step 1: Fast verbatim audio transcription so skipped/mispronounced words cannot be guessed from the target sentence
-    const transcribeInteraction = await withRateLimitRetry(() =>
-      audioAi.interactions.create({
-        model: 'gemini-3.5-transcribe',
-        store: false,
-        input: [
-          {
-            type: 'audio',
-            mime_type: cleanMime,
-            data: audioBase64.trim(),
-          },
-          {
-            type: 'text',
-            text: 'Transcribe this English speech verbatim. Do not fix mistakes or add words. If the audio is silent or only background noise, output exactly: __SILENT__',
-          },
-        ],
-      })
-    );
-
-    const rawTranscript = transcribeInteraction.output_text?.trim() ?? '';
-    const isSilent = !rawTranscript || rawTranscript === '__SILENT__' || rawTranscript.includes('__SILENT__');
     const targetWords = splitTargetWords(cleanedSentence);
 
-    if (isSilent) {
+    // Step 1: Verbatim speech-to-text via DeepSeek ASR
+    const rawTranscript = await transcribeWithDeepSeek(audioBase64.trim(), cleanMime, apiKey);
+
+    if (!rawTranscript) {
       res.status(200).json({
         heardSentence: 'No clear speech was heard.',
         overallStatus: 'needs_practice',
@@ -482,7 +424,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    // Fast deterministic path: when every target word matches the verbatim transcript, avoid a second Gemini call
+    // Fast deterministic path: skip Step 2 when every target word matches the transcript
     if (isExactWordMatch(targetWords, rawTranscript)) {
       res.status(200).json({
         heardSentence: rawTranscript,
@@ -501,46 +443,9 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    // Step 2: Fast word-by-word comparison & coaching tips (DeepSeek when configured, with Gemini fallback)
-    const deepSeekKey = process.env.DEEPSEEK_API_KEY?.trim();
-    if (deepSeekKey) {
-      try {
-        const deepSeekResult = await evaluateWithDeepSeek(cleanedSentence, rawTranscript, deepSeekKey);
-        res.status(200).json(deepSeekResult);
-        return;
-      } catch (deepSeekErr) {
-        const errMsg = deepSeekErr instanceof Error ? deepSeekErr.message : String(deepSeekErr);
-        console.error('DeepSeek coaching step failed, falling back to Gemini:', errMsg);
-      }
-    }
-
-    const interaction = await withRateLimitRetry(() =>
-      ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        store: false,
-        system_instruction: COACH_SYSTEM_INSTRUCTION,
-        generation_config: {
-          thinking_level: 'low',
-        },
-        input: `Target sentence:\n"${cleanedSentence}"\n\nVerbatim transcript of what the student actually said:\n"${rawTranscript}"\n\nEvaluate word by word and respond with the structured JSON.`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: analysisSchema,
-        },
-      })
-    );
-
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      res.status(502).json({
-        error: 'The pronunciation coach did not return a result. Please try recording again.',
-      });
-      return;
-    }
-
-    const parsed = JSON.parse(rawText);
-    res.status(200).json(parsed);
+    // Step 2: Word-by-word comparison & coaching tips via DeepSeek
+    const evaluation = await evaluateWithDeepSeek(cleanedSentence, rawTranscript, apiKey);
+    res.status(200).json(evaluation);
   } catch (err) {
     console.error('Error in /api/analyze:', err);
     const { status, message } = getFriendlyApiError(err);

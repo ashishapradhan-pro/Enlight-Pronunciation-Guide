@@ -1,5 +1,3 @@
-import { GoogleGenAI } from '@google/genai';
-
 interface VercelLikeRequest {
   method?: string;
   body?: unknown;
@@ -12,14 +10,7 @@ interface VercelLikeResponse {
   setHeader: (name: string, value: string) => void;
 }
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+const DEEPSEEK_API_BASE = 'https://api.deepseek.com';
 
 const ALLOWED_IMAGE_MIMES = new Set([
   'image/jpeg',
@@ -29,29 +20,25 @@ const ALLOWED_IMAGE_MIMES = new Set([
   'image/gif',
 ]);
 
+const MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
+
 function normalizeImageMime(raw: string): string {
   const base = raw.split(';')[0].trim().toLowerCase();
   if (base === 'image/jpg') return 'image/jpeg';
   return base;
 }
 
-function isDailyQuotaError(err: unknown): boolean {
-  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
-  return message.includes('per day') || message.includes('daily');
-}
-
-function isRetryableRateLimit(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
+function isRetryableStatus(err: unknown): boolean {
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
-  const isRateOrBusy =
-    statusCandidate === 429 ||
-    statusCandidate === 503 ||
-    message.includes('RESOURCE_EXHAUSTED') ||
-    message.includes('UNAVAILABLE');
-  return isRateOrBusy && !isDailyQuotaError(err);
+  return statusCandidate === 429 || statusCandidate === 503;
 }
 
 async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -61,7 +48,7 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
       return await fn();
     } catch (err) {
       lastError = err;
-      if (attempt >= maxRetries || !isRetryableRateLimit(err)) {
+      if (attempt >= maxRetries || !isRetryableStatus(err)) {
         throw err;
       }
       const delayMs = Math.min(2500, 650 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
@@ -72,30 +59,43 @@ async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Prom
 }
 
 function getFriendlyApiError(err: unknown): { status: number; message: string } {
-  const message = err instanceof Error ? err.message : String(err);
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
   const statusCandidate =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
 
-  if (message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED') || statusCandidate === 403) {
+  if (statusCandidate === 401 || statusCandidate === 403) {
     return {
-      status: 403,
+      status: statusCandidate,
       message:
-        'Your Gemini API key could not be verified. Please check GEMINI_API_KEY in your hosting environment variables.',
+        'Your DeepSeek API key could not be verified. Please check DEEPSEEK_API_KEY in your hosting environment variables.',
     };
   }
 
-  if (message.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429) {
+  if (statusCandidate === 402 || message.includes('insufficient balance')) {
+    return {
+      status: 402,
+      message:
+        'Your DeepSeek API account has insufficient balance. Please top up your DeepSeek balance and try again.',
+    };
+  }
+
+  if (statusCandidate === 429) {
     return {
       status: 429,
-      message: isDailyQuotaError(err)
-        ? 'Daily text-reading quota has been reached for this app. Please try again after the quota resets or ask your instructor to enable billing on the API key.'
-        : 'The text-reading service is temporarily busy. Please wait a few seconds and try again.',
+      message: 'The text-reading service is temporarily busy. Please wait a few seconds and try again.',
     };
   }
 
-  if (statusCandidate === 400 || message.includes('INVALID_ARGUMENT')) {
+  if (statusCandidate === 503 || statusCandidate === 504 || message.includes('timeout')) {
+    return {
+      status: statusCandidate === 504 ? 504 : 503,
+      message: 'The text-reading service is temporarily unavailable or timed out. Please try again.',
+    };
+  }
+
+  if (statusCandidate === 400) {
     return {
       status: 400,
       message: 'We could not read that image. Please try a clearer JPG, PNG, or WebP photo.',
@@ -108,13 +108,20 @@ function getFriendlyApiError(err: unknown): { status: number; message: string } 
   };
 }
 
+function makeHttpError(message: string, status: number): Error & { status: number } {
+  const err = new Error(message) as Error & { status: number };
+  err.status = status;
+  return err;
+}
+
 function parseExtractedLines(rawText: string): { sentences: string[]; note: string } {
   const cleaned = rawText
     .replace(/^```[\w-]*\s*/i, '')
     .replace(/```$/i, '')
+    .replace(/(\w)-\r?\n(\w)/g, '$1$2')
     .trim();
 
-  if (!cleaned || cleaned === '__NO_TEXT__' || cleaned.includes('__NO_TEXT__')) {
+  if (!cleaned) {
     return {
       sentences: [],
       note: 'No readable text was found in this image. Try a clearer, well-lit photo of printed text.',
@@ -123,7 +130,15 @@ function parseExtractedLines(rawText: string): { sentences: string[]; note: stri
 
   const lines = cleaned
     .split(/\r?\n+/)
-    .map((line) => line.replace(/^[-*•]\s+/, '').trim().replace(/\s+/g, ' '))
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s+/, '')
+        .replace(/^[-*•]\s+/, '')
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/__(.*?)__/g, '$1')
+        .trim()
+        .replace(/\s+/g, ' ')
+    )
     .filter((line) => line.length >= 3);
 
   const sentences: string[] = [];
@@ -146,6 +161,13 @@ function parseExtractedLines(rawText: string): { sentences: string[]; note: stri
       if (sentences.length >= 120) break;
     }
     if (buffer && sentences.length < 120) sentences.push(buffer);
+  }
+
+  if (sentences.length === 0) {
+    return {
+      sentences: [],
+      note: 'No readable text was found in this image. Try a clearer, well-lit photo of printed text.',
+    };
   }
 
   return { sentences: sentences.slice(0, 120), note: '' };
@@ -183,9 +205,10 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    if (!apiKey) {
       res.status(500).json({
-        error: 'GEMINI_API_KEY is not configured in your hosting environment variables.',
+        error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
       });
       return;
     }
@@ -209,38 +232,48 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    const interaction = await withRateLimitRetry(() =>
-      ai.interactions.create({
-        model: 'gemini-3.5-flash-lite',
-        store: false,
-        system_instruction: [
-          'You transcribe visible text from images, screenshots, and rendered PDF document pages so students can read each sentence aloud for pronunciation practice.',
-          'Read all clear, readable text in natural reading order (top to bottom; for multi-column pages, finish the left column before moving to the right column).',
-          'Fix awkward line breaks and hyphenations inside sentences so each line reads smoothly as one natural sentence or concise phrase under 240 characters.',
-          'Output ONLY the extracted lines of text, one sentence or phrase per line, with no numbering, bullets, markdown, or extra commentary.',
-          'Skip only decorative watermarks or lone page numbers.',
-          'Never invent words that are not visible. If there is no readable text at all, output exactly: __NO_TEXT__',
-        ].join(' '),
-        generation_config: {
-          thinking_level: 'minimal',
+    const imageBuffer = Buffer.from(imageBase64.trim(), 'base64');
+    const ext = MIME_TO_EXT[cleanMime] ?? 'jpg';
+
+    const ocrRes = await withRateLimitRetry(async () => {
+      // DeepSeek OCR accepts only `purpose` and `file` fields
+      const formData = new FormData();
+      formData.append('purpose', 'text_recognition');
+      formData.append('file', new Blob([new Uint8Array(imageBuffer)], { type: cleanMime }), `upload.${ext}`);
+
+      const response = await fetch(`${DEEPSEEK_API_BASE}/v1/tools/ocr`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
         },
-        input: [
-          {
-            type: 'image',
-            mime_type: cleanMime,
-            data: imageBase64.trim(),
-          },
-          {
-            type: 'text',
-            text: 'Extract every readable sentence or phrase from this image, one per line.',
-          },
-        ],
-      })
-    );
+        body: formData,
+        signal: AbortSignal.timeout(30_000),
+      });
 
-    const rawText = interaction.output_text?.trim() ?? '';
-    const { sentences, note } = parseExtractedLines(rawText);
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => '');
+        throw makeHttpError(
+          `DeepSeek OCR error (${response.status})${errorText ? `: ${errorText.slice(0, 200)}` : ''}`,
+          response.status
+        );
+      }
 
+      return response;
+    });
+
+    // DeepSeek OCR may send leading whitespace keep-alive newlines before the JSON body
+    const rawBody = (await ocrRes.text()).trim();
+    const parsed = JSON.parse(rawBody) as {
+      pages?: Array<{ text?: unknown }>;
+    };
+
+    const pageTexts = Array.isArray(parsed?.pages)
+      ? parsed.pages
+          .map((page) => (typeof page?.text === 'string' ? page.text.trim() : ''))
+          .filter(Boolean)
+      : [];
+
+    const { sentences, note } = parseExtractedLines(pageTexts.join('\n\n'));
     res.status(200).json({ sentences, note });
   } catch (err) {
     console.error('Error in /api/extract-image:', err);

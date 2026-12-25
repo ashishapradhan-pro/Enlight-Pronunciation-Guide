@@ -181,9 +181,9 @@ export async function startWavRecording(): Promise<RecorderSession> {
 const clientTtsCache = new Map<string, string>();
 const inFlightClientTts = new Map<string, Promise<string>>();
 
-export async function fetchReferenceAudioUrl(text: string, slow = false): Promise<string> {
+export async function fetchReferenceAudioUrl(text: string, _slow = false): Promise<string> {
   const cleanText = text.trim();
-  const key = `${slow ? 'slow' : 'normal'}::${cleanText.toLowerCase()}`;
+  const key = cleanText.toLowerCase();
   const cached = clientTtsCache.get(key);
   if (cached) return cached;
 
@@ -193,7 +193,6 @@ export async function fetchReferenceAudioUrl(text: string, slow = false): Promis
   const requestPromise = (async () => {
     const params = new URLSearchParams({
       text: cleanText,
-      slow: slow ? '1' : '0',
     });
 
     const response = await fetch(`/api/tts?${params.toString()}`, {

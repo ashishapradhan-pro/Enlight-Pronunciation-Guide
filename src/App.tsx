@@ -209,6 +209,8 @@ export default function App() {
       try {
         const dataUrl = await fetchReferenceAudioUrl(text, slow);
         const audio = new Audio(dataUrl);
+        audio.preservesPitch = true;
+        audio.playbackRate = slow ? 0.78 : 1;
         audioRef.current = audio;
         setLoadingAudioKey(null);
         setActiveAudioKey(keyId);
