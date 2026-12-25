@@ -3,7 +3,7 @@ interface VercelLikeRequest {
   query?: Record<string, string | string[] | undefined>;
   url?: string;
   body?: unknown;
-  on?: (event: string, listener: (chunk: Buffer | string) => void) => void;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
 
 interface VercelLikeResponse {
@@ -18,6 +18,20 @@ const ttsCache = new Map<string, { audioBase64: string; mimeType: string }>();
 const inFlightTts = new Map<string, Promise<{ audioBase64: string; mimeType: string }>>();
 const MAX_TTS_CACHE_SIZE = 120;
 const EDGE_CACHE_CONTROL = 'public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400';
+
+function getEnv(name: string): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.[name];
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
 
 function isRetryableStatus(err: unknown): boolean {
   const statusCandidate =
@@ -109,12 +123,16 @@ async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unkn
   }
   if (!req.on) return {};
 
+  const decoder = new TextDecoder('utf-8');
   const raw = await new Promise<string>((resolve, reject) => {
     let data = '';
     req.on?.('data', (chunk) => {
-      data += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      data += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
     });
-    req.on?.('end', () => resolve(data));
+    req.on?.('end', () => {
+      data += decoder.decode();
+      resolve(data);
+    });
     req.on?.('error', (err) => reject(err));
   });
 
@@ -148,7 +166,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    const apiKey = getEnv('DEEPSEEK_API_KEY')?.trim();
     if (!apiKey) {
       res.status(500).json({
         error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
@@ -217,7 +235,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         }
 
         return {
-          audioBase64: Buffer.from(audioArrayBuffer).toString('base64'),
+          audioBase64: bytesToBase64(new Uint8Array(audioArrayBuffer)),
           mimeType: 'audio/wav',
         };
       });

@@ -1,7 +1,7 @@
 interface VercelLikeRequest {
   method?: string;
   body?: unknown;
-  on?: (event: string, listener: (chunk: Buffer | string) => void) => void;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
 
 interface VercelLikeResponse {
@@ -26,6 +26,21 @@ const MIME_TO_EXT: Record<string, string> = {
   'image/webp': 'webp',
   'image/gif': 'gif',
 };
+
+function getEnv(name: string): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.[name];
+}
+
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 function normalizeImageMime(raw: string): string {
   const base = raw.split(';')[0].trim().toLowerCase();
@@ -182,12 +197,16 @@ async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unkn
   }
   if (!req.on) return {};
 
+  const decoder = new TextDecoder('utf-8');
   const raw = await new Promise<string>((resolve, reject) => {
     let data = '';
     req.on?.('data', (chunk) => {
-      data += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      data += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
     });
-    req.on?.('end', () => resolve(data));
+    req.on?.('end', () => {
+      data += decoder.decode();
+      resolve(data);
+    });
     req.on?.('error', (err) => reject(err));
   });
 
@@ -205,7 +224,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    const apiKey = getEnv('DEEPSEEK_API_KEY')?.trim();
     if (!apiKey) {
       res.status(500).json({
         error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
@@ -232,14 +251,21 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    const imageBuffer = Buffer.from(imageBase64.trim(), 'base64');
+    let imageBytes: Uint8Array<ArrayBuffer>;
+    try {
+      imageBytes = base64ToBytes(imageBase64.trim());
+    } catch {
+      res.status(400).json({ error: 'Invalid image data. Please try uploading again.' });
+      return;
+    }
+
     const ext = MIME_TO_EXT[cleanMime] ?? 'jpg';
 
     const ocrRes = await withRateLimitRetry(async () => {
       // DeepSeek OCR accepts only `purpose` and `file` fields
       const formData = new FormData();
       formData.append('purpose', 'text_recognition');
-      formData.append('file', new Blob([new Uint8Array(imageBuffer)], { type: cleanMime }), `upload.${ext}`);
+      formData.append('file', new Blob([imageBytes], { type: cleanMime }), `upload.${ext}`);
 
       const response = await fetch(`${DEEPSEEK_API_BASE}/v1/tools/ocr`, {
         method: 'POST',

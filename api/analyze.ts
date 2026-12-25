@@ -1,7 +1,7 @@
 interface VercelLikeRequest {
   method?: string;
   body?: unknown;
-  on?: (event: string, listener: (chunk: Buffer | string) => void) => void;
+  on?: (event: string, listener: (chunk: Uint8Array | string) => void) => void;
 }
 
 interface VercelLikeResponse {
@@ -13,6 +13,21 @@ interface VercelLikeResponse {
 const DEEPSEEK_API_BASE = 'https://api.deepseek.com';
 
 const ALLOWED_AUDIO_MIMES = new Set(['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/ogg']);
+
+function getEnv(name: string): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  return proc?.env?.[name];
+}
+
+function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64);
+  const buffer = new ArrayBuffer(binary.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
 
 function normalizeMimeType(raw: string): string {
   const base = raw.split(';')[0].trim().toLowerCase();
@@ -234,11 +249,16 @@ async function transcribeWithDeepSeek(
   mimeType: string,
   apiKey: string
 ): Promise<string> {
-  const audioBuffer = Buffer.from(audioBase64, 'base64');
-  if (audioBuffer.byteLength === 0) {
+  let audioBytes: Uint8Array<ArrayBuffer>;
+  try {
+    audioBytes = base64ToBytes(audioBase64);
+  } catch {
+    throw makeHttpError('Invalid base64 audio recording.', 400);
+  }
+  if (audioBytes.byteLength === 0) {
     throw makeHttpError('Audio recording was empty.', 400);
   }
-  if (audioBuffer.byteLength > 8 * 1024 * 1024) {
+  if (audioBytes.byteLength > 8 * 1024 * 1024) {
     throw makeHttpError('Audio recording exceeded the 8 MB limit.', 400);
   }
 
@@ -246,7 +266,7 @@ async function transcribeWithDeepSeek(
 
   const response = await withRateLimitRetry(async () => {
     const formData = new FormData();
-    formData.append('file', new Blob([new Uint8Array(audioBuffer)], { type: mimeType }), filename);
+    formData.append('file', new Blob([audioBytes], { type: mimeType }), filename);
 
     const res = await fetch(`${DEEPSEEK_API_BASE}/v1/tools/asr`, {
       method: 'POST',
@@ -338,12 +358,16 @@ async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unkn
   }
   if (!req.on) return {};
 
+  const decoder = new TextDecoder('utf-8');
   const raw = await new Promise<string>((resolve, reject) => {
     let data = '';
     req.on?.('data', (chunk) => {
-      data += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      data += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
     });
-    req.on?.('end', () => resolve(data));
+    req.on?.('end', () => {
+      data += decoder.decode();
+      resolve(data);
+    });
     req.on?.('error', (err) => reject(err));
   });
 
@@ -361,7 +385,7 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
   }
 
   try {
-    const apiKey = process.env.DEEPSEEK_API_KEY?.trim();
+    const apiKey = getEnv('DEEPSEEK_API_KEY')?.trim();
     if (!apiKey) {
       res.status(500).json({
         error: 'DEEPSEEK_API_KEY is not configured in your hosting environment variables.',
