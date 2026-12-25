@@ -27,6 +27,7 @@ export interface CustomPdfDeck {
   sentences: PracticeSentence[];
   sourceType?: 'pdf' | 'image';
   previewUrl?: string;
+  extractionMode?: 'text' | 'visual' | 'hybrid';
 }
 
 export type WordStatus = 'correct' | 'needs_work' | 'missed';

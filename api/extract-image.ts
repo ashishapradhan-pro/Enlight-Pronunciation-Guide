@@ -71,24 +71,48 @@ function getFriendlyApiError(err: unknown): { status: number; message: string } 
   };
 }
 
-const ocrSchema = {
-  type: 'object',
-  properties: {
-    sentences: {
-      type: 'array',
-      description:
-        'Ordered list of complete, clean English sentences or readable phrases extracted from the image for pronunciation practice. Maximum 120 items.',
-      items: {
-        type: 'string',
-      },
-    },
-    note: {
-      type: 'string',
-      description: 'Short plain note if no clear text was found or if parts of the image were blurry; otherwise empty string.',
-    },
-  },
-  required: ['sentences', 'note'],
-};
+function parseExtractedLines(rawText: string): { sentences: string[]; note: string } {
+  const cleaned = rawText
+    .replace(/^```[\w-]*\s*/i, '')
+    .replace(/```$/i, '')
+    .trim();
+
+  if (!cleaned || cleaned === '__NO_TEXT__' || cleaned.includes('__NO_TEXT__')) {
+    return {
+      sentences: [],
+      note: 'No readable text was found in this image. Try a clearer, well-lit photo of printed text.',
+    };
+  }
+
+  const lines = cleaned
+    .split(/\r?\n+/)
+    .map((line) => line.replace(/^[-*•]\s+/, '').trim().replace(/\s+/g, ' '))
+    .filter((line) => line.length >= 3);
+
+  const sentences: string[] = [];
+  for (const line of lines) {
+    if (sentences.length >= 120) break;
+    if (line.length <= 260) {
+      sentences.push(line);
+      continue;
+    }
+    const parts = line.split(/(?<=[.!?])\s+/);
+    let buffer = '';
+    for (const part of parts) {
+      const next = buffer ? `${buffer} ${part}` : part;
+      if (next.length <= 260) {
+        buffer = next;
+      } else {
+        if (buffer) sentences.push(buffer);
+        buffer = part.slice(0, 260);
+      }
+      if (sentences.length >= 120) break;
+    }
+    if (buffer && sentences.length < 120) sentences.push(buffer);
+  }
+
+  return { sentences: sentences.slice(0, 120), note: '' };
+}
 
 async function readJsonBody(req: VercelLikeRequest): Promise<Record<string, unknown>> {
   if (req.body && typeof req.body === 'object') {
@@ -149,18 +173,18 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
     }
 
     const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+      model: 'gemini-3.5-flash-lite',
       store: false,
       system_instruction: [
-        'You transcribe visible text from images so students can read each sentence aloud for pronunciation practice.',
-        'Read all clear, readable text in natural reading order (top to bottom, left to right).',
-        'Fix awkward line breaks inside sentences so each item in "sentences" reads smoothly as one natural sentence or concise phrase.',
-        'Keep each item under 240 characters; split very long paragraphs into natural sentences.',
-        'Skip pure UI chrome, decorative watermarks, or lone page numbers.',
-        'Never invent or guess words that are not visible in the image. If no readable text is present, return an empty sentences array and explain briefly in "note".',
+        'You transcribe visible text from images, screenshots, and rendered PDF document pages so students can read each sentence aloud for pronunciation practice.',
+        'Read all clear, readable text in natural reading order (top to bottom; for multi-column pages, finish the left column before moving to the right column).',
+        'Fix awkward line breaks and hyphenations inside sentences so each line reads smoothly as one natural sentence or concise phrase under 240 characters.',
+        'Output ONLY the extracted lines of text, one sentence or phrase per line, with no numbering, bullets, markdown, or extra commentary.',
+        'Skip only decorative watermarks or lone page numbers.',
+        'Never invent words that are not visible. If there is no readable text at all, output exactly: __NO_TEXT__',
       ].join(' '),
       generation_config: {
-        thinking_level: 'low',
+        thinking_level: 'minimal',
       },
       input: [
         {
@@ -170,33 +194,13 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
         },
         {
           type: 'text',
-          text: 'Extract every readable sentence from this image in natural reading order for pronunciation practice and return the JSON.',
+          text: 'Extract every readable sentence or phrase from this image, one per line.',
         },
       ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: ocrSchema,
-      },
     });
 
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
-      res.status(502).json({
-        error: 'Could not extract text from this image. Please try again.',
-      });
-      return;
-    }
-
-    const parsed = JSON.parse(rawText) as { sentences?: unknown; note?: unknown };
-    const sentences = Array.isArray(parsed.sentences)
-      ? parsed.sentences
-          .filter((s): s is string => typeof s === 'string')
-          .map((s) => s.trim().replace(/\s+/g, ' '))
-          .filter((s) => s.length >= 3)
-          .slice(0, 120)
-      : [];
-    const note = typeof parsed.note === 'string' ? parsed.note.trim() : '';
+    const rawText = interaction.output_text?.trim() ?? '';
+    const { sentences, note } = parseExtractedLines(rawText);
 
     res.status(200).json({ sentences, note });
   } catch (err) {

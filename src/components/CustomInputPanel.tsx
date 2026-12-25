@@ -23,8 +23,10 @@ export default function CustomInputPanel({
   const [customDraft, setCustomDraft] = useState('');
   const [isDragging, setIsDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
+  const [parseStatus, setParseStatus] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [parsedDeck, setParsedDeck] = useState<CustomPdfDeck | null>(null);
+  const [lastPdfFile, setLastPdfFile] = useState<File | null>(null);
 
   const customInputRef = useRef<HTMLTextAreaElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -61,7 +63,9 @@ export default function CustomInputPanel({
       URL.revokeObjectURL(parsedDeck.previewUrl);
     }
     setParsedDeck(null);
+    setParseStatus(null);
     setUploadError(null);
+    setLastPdfFile(null);
   };
 
   const switchMode = (nextMode: CustomInputMode) => {
@@ -79,13 +83,39 @@ export default function CustomInputPanel({
     onClose();
   };
 
-  const handleFileSelected = async (file: File | null, kind: 'pdf' | 'image') => {
+  const handleFileSelected = async (
+    file: File | null,
+    kind: 'pdf' | 'image',
+    forceVisual = false
+  ) => {
     if (!file) return;
-    clearPendingDeck();
+    if (parsedDeck?.previewUrl && parsedDeck.previewUrl !== handedOffUrlRef.current) {
+      URL.revokeObjectURL(parsedDeck.previewUrl);
+    }
+    setParsedDeck(null);
+    setUploadError(null);
+    setParseStatus(
+      kind === 'pdf'
+        ? forceVisual
+          ? 'Preparing pages for visual reading...'
+          : 'Opening PDF document...'
+        : 'Extracting sentences cleanly in reading order.'
+    );
     setIsParsing(true);
+    if (kind === 'pdf') {
+      setLastPdfFile(file);
+    } else {
+      setLastPdfFile(null);
+    }
 
     try {
-      const deck = kind === 'pdf' ? await extractPdfDeck(file) : await extractImageDeck(file);
+      const deck =
+        kind === 'pdf'
+          ? await extractPdfDeck(file, {
+              forceVisual,
+              onProgress: (status) => setParseStatus(status),
+            })
+          : await extractImageDeck(file);
       setParsedDeck(deck);
     } catch (err) {
       setUploadError(
@@ -97,6 +127,7 @@ export default function CustomInputPanel({
       );
     } finally {
       setIsParsing(false);
+      setParseStatus(null);
       if (pdfInputRef.current) pdfInputRef.current.value = '';
       if (imageInputRef.current) imageInputRef.current.value = '';
     }
@@ -154,7 +185,7 @@ export default function CustomInputPanel({
             {mode === 'text'
               ? 'Paste a line from homework, a presentation, or any phrase you want to say clearly.'
               : mode === 'pdf'
-              ? 'Upload a PDF to extract its sentences locally in your browser and read them aloud one by one.'
+              ? 'Upload a PDF to extract its sentences cleanly. Scanned or custom-encoded fonts are read visually automatically.'
               : 'Upload a photo or screenshot of printed text to extract every readable sentence for practice.'}
           </p>
         </div>
@@ -248,9 +279,10 @@ export default function CustomInputPanel({
                       : 'Reading text from your PDF...'}
                   </p>
                   <p className="text-xs text-[#64748B]">
-                    {isImageMode
-                      ? 'Extracting sentences cleanly in reading order.'
-                      : 'Processed privately inside your browser.'}
+                    {parseStatus ||
+                      (isImageMode
+                        ? 'Extracting sentences cleanly in reading order.'
+                        : 'Decoding fonts and checking text quality.')}
                   </p>
                 </div>
               ) : (
@@ -267,7 +299,7 @@ export default function CustomInputPanel({
                     <p className="text-xs text-[#64748B]">
                       {isImageMode
                         ? 'Supports JPG, PNG, WebP, or GIF up to 15 MB (book pages, slides, worksheets).'
-                        : 'Supports text-based PDFs up to 25 MB. Nothing is uploaded to a server.'}
+                        : 'Supports digital and scanned PDFs up to 25 MB, including custom fonts.'}
                     </p>
                   </div>
                   <label
@@ -304,12 +336,29 @@ export default function CustomInputPanel({
                     <p className="text-xs text-[#64748B] tabular-nums">
                       {parsedDeck.sourceType === 'image'
                         ? `${parsedDeck.sentences.length} ${parsedDeck.sentences.length === 1 ? 'sentence' : 'sentences'} extracted from image`
-                        : `${parsedDeck.pageCount} ${parsedDeck.pageCount === 1 ? 'page' : 'pages'} · ${parsedDeck.sentences.length} ${parsedDeck.sentences.length === 1 ? 'sentence' : 'sentences'} extracted`}
+                        : `${parsedDeck.pageCount} ${parsedDeck.pageCount === 1 ? 'page' : 'pages'} · ${parsedDeck.sentences.length} ${parsedDeck.sentences.length === 1 ? 'sentence' : 'sentences'} extracted${
+                            parsedDeck.extractionMode === 'visual'
+                              ? ' · Read visually'
+                              : parsedDeck.extractionMode === 'hybrid'
+                              ? ' · Text + visual'
+                              : ''
+                          }`}
                     </p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {parsedDeck.sourceType !== 'image' &&
+                    lastPdfFile &&
+                    parsedDeck.extractionMode !== 'visual' && (
+                      <button
+                        type="button"
+                        onClick={() => void handleFileSelected(lastPdfFile, 'pdf', true)}
+                        className="px-3 py-2 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] rounded-lg hover:bg-[#EFF6FF] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        Re-read visually
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={clearPendingDeck}

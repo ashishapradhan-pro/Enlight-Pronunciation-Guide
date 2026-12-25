@@ -2,7 +2,10 @@ import type { CustomPdfDeck, Difficulty, PracticeSentence } from '../types';
 import { countWords } from '../data/sentences';
 
 export const MAX_IMAGE_SIZE_BYTES = 15 * 1024 * 1024; // 15 MB source photo
-const MAX_DIMENSION = 1600;
+const DEFAULT_MAX_DIMENSION = 1280;
+const DEFAULT_JPEG_QUALITY = 0.8;
+const RETRY_MAX_DIMENSION = 960;
+const RETRY_JPEG_QUALITY = 0.7;
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif']);
 
 function getDifficultyFromWords(words: number): Difficulty {
@@ -20,7 +23,11 @@ function loadImageElement(objectUrl: string): Promise<HTMLImageElement> {
   });
 }
 
-async function compressImageToBase64(file: File): Promise<{ base64: string; mimeType: string }> {
+async function compressImageToBase64(
+  file: File,
+  maxDimension = DEFAULT_MAX_DIMENSION,
+  quality = DEFAULT_JPEG_QUALITY
+): Promise<{ base64: string; mimeType: string }> {
   const tempUrl = URL.createObjectURL(file);
   try {
     const img = await loadImageElement(tempUrl);
@@ -29,7 +36,7 @@ async function compressImageToBase64(file: File): Promise<{ base64: string; mime
       throw new Error('Could not read dimensions from that image.');
     }
 
-    const scale = Math.min(1, MAX_DIMENSION / Math.max(naturalWidth, naturalHeight));
+    const scale = Math.min(1, maxDimension / Math.max(naturalWidth, naturalHeight));
     const width = Math.max(1, Math.round(naturalWidth * scale));
     const height = Math.max(1, Math.round(naturalHeight * scale));
 
@@ -46,7 +53,7 @@ async function compressImageToBase64(file: File): Promise<{ base64: string; mime
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
 
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
     const commaIdx = dataUrl.indexOf(',');
     return {
       base64: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
@@ -55,6 +62,28 @@ async function compressImageToBase64(file: File): Promise<{ base64: string; mime
   } finally {
     URL.revokeObjectURL(tempUrl);
   }
+}
+
+async function requestImageExtraction(
+  base64: string,
+  mimeType: string
+): Promise<{ ok: boolean; status: number; data: { sentences?: string[]; note?: string; error?: string } }> {
+  const response = await fetch('/api/extract-image', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      imageBase64: base64,
+      mimeType,
+    }),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as {
+    sentences?: string[];
+    note?: string;
+    error?: string;
+  };
+
+  return { ok: response.ok, status: response.status, data };
 }
 
 export async function extractImageDeck(file: File): Promise<CustomPdfDeck> {
@@ -74,28 +103,26 @@ export async function extractImageDeck(file: File): Promise<CustomPdfDeck> {
     throw new Error('Please choose an image smaller than 15 MB.');
   }
 
-  const { base64, mimeType } = await compressImageToBase64(file);
+  const firstAttempt = await compressImageToBase64(file, DEFAULT_MAX_DIMENSION, DEFAULT_JPEG_QUALITY);
+  let result = await requestImageExtraction(firstAttempt.base64, firstAttempt.mimeType);
 
-  const response = await fetch('/api/extract-image', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      imageBase64: base64,
-      mimeType,
-    }),
-  });
+  // If the host gateway timed out (502/504), retry once with a smaller, faster image
+  if (!result.ok && (result.status === 502 || result.status === 504)) {
+    const retryImg = await compressImageToBase64(file, RETRY_MAX_DIMENSION, RETRY_JPEG_QUALITY);
+    result = await requestImageExtraction(retryImg.base64, retryImg.mimeType);
+  }
 
-  const data = (await response.json().catch(() => ({}))) as {
-    sentences?: string[];
-    note?: string;
-    error?: string;
-  };
+  const { ok, status, data } = result;
 
-  if (!response.ok) {
+  if (!ok) {
     const fallback =
-      response.status === 404
+      status === 404
         ? 'The image reader endpoint (/api/extract-image) was not found on this deployment. Please redeploy with the updated API files.'
-        : `Could not extract text from your image (status ${response.status}). Please try again.`;
+        : status === 504 || status === 502
+        ? 'Reading this image timed out. Please try a closer crop of just the text you want to read.'
+        : status === 413
+        ? 'That image was too large to upload. Please try a smaller or cropped photo.'
+        : `Could not extract text from your image (status ${status}). Please try again.`;
     throw new Error(data.error || fallback);
   }
 

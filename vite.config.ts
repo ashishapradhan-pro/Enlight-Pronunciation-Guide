@@ -27,6 +27,73 @@ export default defineConfig(() => {
           }
         },
       },
+      // Copies PDF.js CMaps, standard fonts, and WASM decoders into dist/pdfjs/
+      // and serves them at /pdfjs/ in dev so custom-encoded and CID PDFs decode cleanly.
+      {
+        name: 'pdfjs-static-assets',
+        configureServer(server) {
+          const baseDir = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          const allowedSubdirs = new Set(['cmaps', 'standard_fonts', 'wasm']);
+          const mimeByExt: Record<string, string> = {
+            '.bcmap': 'application/octet-stream',
+            '.pfb': 'application/octet-stream',
+            '.ttf': 'font/ttf',
+            '.otf': 'font/otf',
+            '.wasm': 'application/wasm',
+            '.js': 'application/javascript; charset=utf-8',
+            '.mjs': 'application/javascript; charset=utf-8',
+          };
+
+          server.middlewares.use('/pdfjs', (req, res) => {
+            const rawPath = (req.url || '').split('?')[0];
+            let decodedPath: string;
+            try {
+              decodedPath = decodeURIComponent(rawPath);
+            } catch {
+              res.statusCode = 400;
+              res.end('Bad request');
+              return;
+            }
+            const cleanRel = decodedPath.replace(/^\/+/, '');
+            const [subdir] = cleanRel.split('/');
+            if (!subdir || !allowedSubdirs.has(subdir)) {
+              res.statusCode = 403;
+              res.end('Forbidden');
+              return;
+            }
+            const resolved = path.resolve(baseDir, cleanRel);
+            const allowedRoot = path.resolve(baseDir, subdir) + path.sep;
+            if (!resolved.startsWith(allowedRoot)) {
+              res.statusCode = 403;
+              res.end('Forbidden');
+              return;
+            }
+            if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+              res.statusCode = 404;
+              res.end('Not found');
+              return;
+            }
+            const ext = path.extname(resolved).toLowerCase();
+            res.setHeader('Content-Type', mimeByExt[ext] || 'application/octet-stream');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            fs.createReadStream(resolved).pipe(res);
+          });
+        },
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const baseDir = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          const outRoot = path.resolve(__dirname, 'dist/pdfjs');
+          for (const subdir of ['cmaps', 'standard_fonts', 'wasm']) {
+            const src = path.join(baseDir, subdir);
+            const dest = path.join(outRoot, subdir);
+            if (fs.existsSync(src)) {
+              fs.cpSync(src, dest, {recursive: true, force: true});
+            }
+          }
+        },
+      },
     ],
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
