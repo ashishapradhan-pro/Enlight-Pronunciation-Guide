@@ -237,7 +237,7 @@ export default function LeaderboardView({
               </div>
               <div>
                 <p className="text-lg font-semibold">
-                  {myEntry?.level ?? 'Newcomer'}
+                  {myEntry?.level ?? 'Beginner'}
                 </p>
                 <p className="text-[11px] text-white/65">level</p>
               </div>
@@ -271,7 +271,7 @@ export default function LeaderboardView({
               ) : (
                 <p className="text-xs text-[#E5C168] font-medium inline-flex items-center gap-1.5">
                   <Award className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Top tier reached — Founder level.</span>
+                  <span>Top tier reached — Expert level.</span>
                 </p>
               )}
             </div>

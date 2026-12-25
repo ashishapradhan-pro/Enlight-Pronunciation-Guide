@@ -72,12 +72,10 @@ export interface SoundGuideItem {
 }
 
 export type CandidateLevel =
-  | 'Newcomer'
-  | 'Builder'
-  | 'Operator'
-  | 'Engineer'
-  | 'Architect'
-  | 'Founder';
+  | 'Beginner'
+  | 'Intermediate'
+  | 'Speaker'
+  | 'Expert';
 
 export interface LeaderboardEntry {
   userId: string;

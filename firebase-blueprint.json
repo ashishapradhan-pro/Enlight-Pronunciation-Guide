@@ -166,7 +166,7 @@
         },
         "level": {
           "type": "string",
-          "enum": ["Newcomer", "Builder", "Operator", "Engineer", "Architect", "Founder"],
+          "enum": ["Beginner", "Intermediate", "Speaker", "Expert"],
           "description": "Candidate tier derived from total practice points."
         },
         "updatedAt": {

@@ -161,7 +161,7 @@ service cloud.firestore {
         && data.avgAccuracy is int && data.avgAccuracy >= 0 && data.avgAccuracy <= 100
         && data.clearCount is int && data.clearCount >= 0 && data.clearCount <= 10000
         && data.bestAccuracy is int && data.bestAccuracy >= 0 && data.bestAccuracy <= 100
-        && data.level in ['Newcomer', 'Builder', 'Operator', 'Engineer', 'Architect', 'Founder']
+        && data.level in ['Beginner', 'Intermediate', 'Speaker', 'Expert']
         && data.updatedAt is timestamp;
     }
 
@@ -280,7 +280,7 @@ service cloud.firestore {
             && incoming().avgAccuracy == 0
             && incoming().clearCount == 0
             && incoming().bestAccuracy == 0
-            && incoming().level == 'Newcomer'
+            && incoming().level == 'Beginner'
           )
         );
 

@@ -15,12 +15,10 @@ import type { CandidateLevel, LeaderboardEntry, PracticeHistoryEntry } from '../
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 export const LEVEL_TIERS: { level: CandidateLevel; minPoints: number }[] = [
-  { level: 'Newcomer', minPoints: 0 },
-  { level: 'Builder', minPoints: 200 },
-  { level: 'Operator', minPoints: 600 },
-  { level: 'Engineer', minPoints: 1200 },
-  { level: 'Architect', minPoints: 2500 },
-  { level: 'Founder', minPoints: 5000 },
+  { level: 'Beginner', minPoints: 0 },
+  { level: 'Intermediate', minPoints: 500 },
+  { level: 'Speaker', minPoints: 1500 },
+  { level: 'Expert', minPoints: 3000 },
 ];
 
 export function computePointsForAttempt(accuracyPercent: number, flaggedCount: number): number {
@@ -32,7 +30,7 @@ export function computePointsForAttempt(accuracyPercent: number, flaggedCount: n
 }
 
 export function getLevelForPoints(points: number): CandidateLevel {
-  let current: CandidateLevel = 'Newcomer';
+  let current: CandidateLevel = 'Beginner';
   for (const tier of LEVEL_TIERS) {
     if (points >= tier.minPoints) {
       current = tier.level;
@@ -235,7 +233,7 @@ export async function resetLeaderboardEntry(uid: string): Promise<void> {
       avgAccuracy: 0,
       clearCount: 0,
       bestAccuracy: 0,
-      level: 'Newcomer',
+      level: 'Beginner',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
