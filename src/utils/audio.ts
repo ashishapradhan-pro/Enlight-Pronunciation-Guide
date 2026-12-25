@@ -177,31 +177,48 @@ export async function startWavRecording(): Promise<RecorderSession> {
   };
 }
 
-// Client-side cache for TTS audio URLs to avoid re-fetching repeated words
+// Client-side cache & in-flight deduplication for TTS audio URLs
 const clientTtsCache = new Map<string, string>();
+const inFlightClientTts = new Map<string, Promise<string>>();
 
 export async function fetchReferenceAudioUrl(text: string, slow = false): Promise<string> {
-  const key = `${slow ? 'slow' : 'normal'}::${text.trim().toLowerCase()}`;
+  const cleanText = text.trim();
+  const key = `${slow ? 'slow' : 'normal'}::${cleanText.toLowerCase()}`;
   const cached = clientTtsCache.get(key);
   if (cached) return cached;
 
-  const response = await fetch('/api/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: text.trim(), slow }),
-  });
+  const existingPromise = inFlightClientTts.get(key);
+  if (existingPromise) return existingPromise;
 
-  const data = (await response.json().catch(() => ({}))) as {
-    audioBase64?: string;
-    mimeType?: string;
-    error?: string;
-  };
+  const requestPromise = (async () => {
+    const params = new URLSearchParams({
+      text: cleanText,
+      slow: slow ? '1' : '0',
+    });
 
-  if (!response.ok || !data.audioBase64) {
-    throw new Error(data.error || 'Could not load reference pronunciation.');
+    const response = await fetch(`/api/tts?${params.toString()}`, {
+      method: 'GET',
+    });
+
+    const data = (await response.json().catch(() => ({}))) as {
+      audioBase64?: string;
+      mimeType?: string;
+      error?: string;
+    };
+
+    if (!response.ok || !data.audioBase64) {
+      throw new Error(data.error || 'Could not load reference pronunciation.');
+    }
+
+    const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
+    clientTtsCache.set(key, dataUrl);
+    return dataUrl;
+  })();
+
+  inFlightClientTts.set(key, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    inFlightClientTts.delete(key);
   }
-
-  const dataUrl = `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`;
-  clientTtsCache.set(key, dataUrl);
-  return dataUrl;
 }

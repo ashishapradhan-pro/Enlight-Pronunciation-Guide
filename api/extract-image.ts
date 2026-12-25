@@ -35,6 +35,42 @@ function normalizeImageMime(raw: string): string {
   return base;
 }
 
+function isDailyQuotaError(err: unknown): boolean {
+  const message = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return message.includes('per day') || message.includes('daily');
+}
+
+function isRetryableRateLimit(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  const statusCandidate =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  const isRateOrBusy =
+    statusCandidate === 429 ||
+    statusCandidate === 503 ||
+    message.includes('RESOURCE_EXHAUSTED') ||
+    message.includes('UNAVAILABLE');
+  return isRateOrBusy && !isDailyQuotaError(err);
+}
+
+async function withRateLimitRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxRetries || !isRetryableRateLimit(err)) {
+        throw err;
+      }
+      const delayMs = Math.min(2500, 650 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
 function getFriendlyApiError(err: unknown): { status: number; message: string } {
   const message = err instanceof Error ? err.message : String(err);
   const statusCandidate =
@@ -53,8 +89,9 @@ function getFriendlyApiError(err: unknown): { status: number; message: string } 
   if (message.includes('RESOURCE_EXHAUSTED') || statusCandidate === 429) {
     return {
       status: 429,
-      message:
-        'The text-reading service is temporarily busy or out of quota. Please wait a moment and try again.',
+      message: isDailyQuotaError(err)
+        ? 'Daily text-reading quota has been reached for this app. Please try again after the quota resets or ask your instructor to enable billing on the API key.'
+        : 'The text-reading service is temporarily busy. Please wait a few seconds and try again.',
     };
   }
 
@@ -172,32 +209,34 @@ export default async function handler(req: VercelLikeRequest, res: VercelLikeRes
       return;
     }
 
-    const interaction = await ai.interactions.create({
-      model: 'gemini-3.5-flash-lite',
-      store: false,
-      system_instruction: [
-        'You transcribe visible text from images, screenshots, and rendered PDF document pages so students can read each sentence aloud for pronunciation practice.',
-        'Read all clear, readable text in natural reading order (top to bottom; for multi-column pages, finish the left column before moving to the right column).',
-        'Fix awkward line breaks and hyphenations inside sentences so each line reads smoothly as one natural sentence or concise phrase under 240 characters.',
-        'Output ONLY the extracted lines of text, one sentence or phrase per line, with no numbering, bullets, markdown, or extra commentary.',
-        'Skip only decorative watermarks or lone page numbers.',
-        'Never invent words that are not visible. If there is no readable text at all, output exactly: __NO_TEXT__',
-      ].join(' '),
-      generation_config: {
-        thinking_level: 'minimal',
-      },
-      input: [
-        {
-          type: 'image',
-          mime_type: cleanMime,
-          data: imageBase64.trim(),
+    const interaction = await withRateLimitRetry(() =>
+      ai.interactions.create({
+        model: 'gemini-3.5-flash-lite',
+        store: false,
+        system_instruction: [
+          'You transcribe visible text from images, screenshots, and rendered PDF document pages so students can read each sentence aloud for pronunciation practice.',
+          'Read all clear, readable text in natural reading order (top to bottom; for multi-column pages, finish the left column before moving to the right column).',
+          'Fix awkward line breaks and hyphenations inside sentences so each line reads smoothly as one natural sentence or concise phrase under 240 characters.',
+          'Output ONLY the extracted lines of text, one sentence or phrase per line, with no numbering, bullets, markdown, or extra commentary.',
+          'Skip only decorative watermarks or lone page numbers.',
+          'Never invent words that are not visible. If there is no readable text at all, output exactly: __NO_TEXT__',
+        ].join(' '),
+        generation_config: {
+          thinking_level: 'minimal',
         },
-        {
-          type: 'text',
-          text: 'Extract every readable sentence or phrase from this image, one per line.',
-        },
-      ],
-    });
+        input: [
+          {
+            type: 'image',
+            mime_type: cleanMime,
+            data: imageBase64.trim(),
+          },
+          {
+            type: 'text',
+            text: 'Extract every readable sentence or phrase from this image, one per line.',
+          },
+        ],
+      })
+    );
 
     const rawText = interaction.output_text?.trim() ?? '';
     const { sentences, note } = parseExtractedLines(rawText);
